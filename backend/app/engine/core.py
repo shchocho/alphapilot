@@ -192,7 +192,7 @@ class EntryPrefilter:
                 prev_v = np.concatenate([[np.inf], v[:-1]])
                 mask |= (f["ret1"] >= p.burst.min_gain) & (v > prev_v) & (v >= p.burst.min_volume)
             if momentum.TURTLE_KEY in enabled:
-                mask |= c > f["don20_hi"]
+                mask |= (f["hi20"] - c) <= p.turtle.near_n * f["atr20"]
             if momentum.VOLBREAK_KEY in enabled:
                 rng = f["range"] / c
                 mask |= (c > f["sma20"]) & (c > f["sma50"]) & (rng >= p.volbreak.min_range_pct) & (rng <= p.volbreak.max_range_pct) & (rs >= p.volbreak.min_rs)

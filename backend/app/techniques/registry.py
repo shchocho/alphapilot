@@ -62,8 +62,8 @@ def metas(p: TechniqueParams = DEFAULT_PARAMS) -> tuple[TechniqueMeta, ...]:
         ),
         TechniqueMeta(
             momentum.TURTLE_KEY, "터틀 돌파", "Richard Dennis", "entry",
-            "20일 고가를 새로 넘는 추세 추종",
-            ("20일 고가 돌파", "새로 나온 돌파만", f"손절 = 진입 − {p.turtle.stop_n:.0f}N(ATR20)", "10일 저가 이탈 시 청산"),
+            "20일 고가 근처에서 기다리다, 장중에 그 고가를 넘는 순간 사는 추세 추종",
+            (f"20일 고가까지 {p.turtle.near_n:g}N 이내", "다음 날 장중 돌파 시 진입", f"손절 = 진입 − {p.turtle.stop_n:.0f}N(ATR20)", "10일 저가 이탈 시 청산"),
             "몇 주", "일봉",
         ),
         TechniqueMeta(

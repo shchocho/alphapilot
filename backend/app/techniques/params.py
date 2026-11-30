@@ -60,7 +60,8 @@ class BurstParams:
 @dataclass(frozen=True, slots=True)
 class TurtleParams:
     stop_n: float = 2.0  # 손절 = 진입 − 2N
-    max_gap_from_close: float = 0.03
+    near_n: float = 1.0  # 종가가 20일 고가에서 이 배수 × N 이내일 때만 다음 날 돌파를 기다린다
+    max_gap_from_close: float = 0.03  # 돌파 가격보다 이만큼 넘게 뛰어서 시작하면 따라 사지 않는다
 
 
 @dataclass(frozen=True, slots=True)

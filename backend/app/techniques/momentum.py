@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from datetime import date
 
-from app.core.market_rules import is_limit_up_locked, round_down_tick
+from app.core.market_rules import is_limit_up_locked, round_down_tick, round_up_tick
 from app.core.models import Check, EntryPlan, TechniqueResult
 from app.indicators.features import Market
 from app.techniques.params import BurstParams, CanslimParams, TurtleParams, VolBreakoutParams
@@ -163,7 +163,10 @@ def momentum_burst(market: Market, code: str, i: int, p: BurstParams) -> Techniq
 
 
 def turtle(market: Market, code: str, i: int, p: TurtleParams) -> TechniqueResult:
-    """터틀 돌파(시스템 1): 20일 고가를 새로 넘으면 진입, 2N 손절, 10일 저가 이탈 시 청산."""
+    """터틀 돌파(시스템 1): 20일 고가 근처에서 기다리다 다음 거래일 장중에 그 고가를 넘는 순간 진입, 2N 손절, 10일 저가 이탈 시 청산.
+
+    2026-11-30까지는 종가로 돌파를 확인하고 다음 날 시가에 샀다. 백테스트 비교 뒤 사용자 결정으로 장중 돌파 매수로 바꿨다.
+    """
     name = "터틀 돌파"
     feat = market.stocks[code]
     f = feat.f
@@ -171,33 +174,31 @@ def turtle(market: Market, code: str, i: int, p: TurtleParams) -> TechniqueResul
         return TechniqueResult(TURTLE_KEY, name, False, 0.0, state="insufficient", notes=["일봉이 부족합니다"])
 
     c = float(feat.close[i])
-    don20, don55 = float(f["don20_hi"][i]), float(f["don55_hi"][i])
     n = float(f["atr20"][i])
-    broke20 = c > don20
-    fresh = broke20 and float(feat.close[i - 1]) <= float(f["don20_hi"][i - 1])
-    fresh_text = "새 돌파" if fresh else "이미 돌파 중" if broke20 else "돌파 없음"
-    broke55 = c > don55
+    level20 = float(f["hi20"][i])
+    level55 = float(feat.high[i - 54 : i + 1].max())
+    trigger = round_up_tick(level20 + 1)  # 20일 고가보다 한 호가 위
+    near = n > 0 and level20 - c <= p.near_n * n
+    at55 = level20 >= level55
     sma200 = float(f["sma200"][i])
     above200 = (not _nan(sma200)) and c > sma200
     vol50 = float(f["vol50"][i])
     busy = (not _nan(vol50)) and float(feat.volume[i]) > vol50
 
     checks = [
-        Check("break20", "20일 고가 돌파", round(c, 0), f"> {don20:,.0f}", broke20),
-        Check("fresh", "새로 나온 돌파(전일은 돌파 전)", fresh_text, "오늘 돌파, 전일 종가 ≤ 전일의 20일 고가", fresh),
-        Check("break55", "55일 고가 돌파(강한 신호)", round(c, 0), f"> {don55:,.0f}", broke55),
+        Check("near20", "20일 고가까지 거리", round(level20 - c, 0), f"≤ {p.near_n:g}N ({p.near_n * n:,.0f}원), 고가 {level20:,.0f}", near),
+        Check("at55", "20일 고가가 55일 고가(강한 신호)", round(level20, 0), f"≥ {level55:,.0f}", at55),
         Check("above200", "200일선 위(참고)", None if _nan(sma200) else round(sma200, 0), "주가 > 200일선", above200),
     ]
-    passed = bool(broke20 and fresh)
-    score = (50.0 if broke20 else 0.0) + (25.0 if broke55 else 0.0) + (15.0 if above200 else 0.0) + (10.0 if busy else 0.0)
+    score = (50.0 + (25.0 if at55 else 0.0) + (15.0 if above200 else 0.0) + (10.0 if busy else 0.0)) if near else 0.0
     plan = None
-    if passed and n > 0:
+    if near:
         plan = EntryPlan(
-            entry_type="open", stop=round_down_tick(c - p.stop_n * n), reference_price=c,
-            chase_limit=round_down_tick(c * (1 + p.max_gap_from_close)), trail_mult=None,
+            entry_type="trigger", stop=round_down_tick(trigger - p.stop_n * n), reference_price=float(trigger), trigger=trigger,
+            chase_limit=round_down_tick(trigger * (1 + p.max_gap_from_close)), trail_mult=None,
             exit_rule="close_below_low10",
         )
-    return TechniqueResult(TURTLE_KEY, name, passed, score, checks, "actionable" if passed else "none", plan)
+    return TechniqueResult(TURTLE_KEY, name, bool(near), score, checks, "setup" if near else "none", plan)
 
 
 def volatility_breakout(market: Market, code: str, i: int, p: VolBreakoutParams) -> TechniqueResult:

@@ -91,6 +91,7 @@ def compute_features(code: str, bars: pd.DataFrame) -> Features:
     # 돌파 기준선은 "오늘을 뺀" 직전 N일 고가·저가다.
     f["don20_hi"] = ind.shift(ind.rolling_max(h, 20), 1)
     f["don55_hi"] = ind.shift(ind.rolling_max(h, 55), 1)
+    f["hi20"] = ind.rolling_max(h, 20)  # 오늘을 포함한 20일 고가 = 다음 거래일의 돌파 가격
     f["lo10"] = ind.shift(ind.rolling_min(l, 10), 1)
     f["lo20"] = ind.shift(ind.rolling_min(l, 20), 1)
     f["hi10_prev"] = ind.shift(ind.rolling_max(h, 10), 1)

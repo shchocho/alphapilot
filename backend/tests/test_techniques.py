@@ -240,36 +240,32 @@ def test_burst_excludes_limit_up_locked_bar():
 
 # ── 터틀 ─────────────────────────────────────────────────────────────────────
 
-def test_turtle_enters_on_fresh_20_day_breakout_with_2n_stop():
+def test_turtle_waits_one_tick_above_20_day_high_with_2n_stop():
     base = flat_bars(119)
     closes = np.append(base["close"].to_numpy(), 10_500.0)
     market = make_market({CODE: make_bars(closes)})
     i = last(market)
     result = momentum.turtle(market, CODE, i, P.turtle)
-    assert result.passed
+    assert result.passed and result.state == "setup"
     feat = market.stocks[CODE]
     n = feat.f["atr20"][i]
-    assert result.plan.stop == pytest.approx(10_500 - 2 * n, abs=tick_size(10_500))
-    assert result.plan.exit_rule == "close_below_low10"
+    high20 = feat.high[i - 19 : i + 1].max()  # 오늘을 포함한 20일 고가
+    plan = result.plan
+    assert plan.entry_type == "trigger"
+    assert high20 < plan.trigger <= high20 + 1 + tick_size(plan.trigger)
+    assert plan.stop == pytest.approx(plan.trigger - 2 * n, abs=tick_size(plan.trigger))
+    assert plan.chase_limit == pytest.approx(plan.trigger * 1.03, abs=tick_size(plan.trigger))
+    assert plan.exit_rule == "close_below_low10"
 
 
-def test_turtle_does_not_repeat_signal_on_second_day_of_breakout():
-    base = flat_bars(118)
-    closes = np.concatenate([base["close"].to_numpy(), [10_500.0, 10_700.0]])
+def test_turtle_skips_stock_far_below_20_day_high():
+    base = flat_bars(119)
+    closes = np.append(base["close"].to_numpy(), 9_300.0)  # 고가에서 1N보다 훨씬 멀다
     market = make_market({CODE: make_bars(closes)})
     result = momentum.turtle(market, CODE, last(market), P.turtle)
-    fresh = next(c for c in result.checks if c.key == "fresh")
-    assert not fresh.passed
-    assert not result.passed
-
-
-def test_turtle_quiet_inside_range():
-    market = make_market({CODE: flat_bars(120)})
-    result = momentum.turtle(market, CODE, last(market), P.turtle)
-    assert not result.passed
-    fresh = next(c for c in result.checks if c.key == "fresh")
-    assert not fresh.passed  # 돌파가 없으면 '새 돌파'로 표시하지 않는다
-    assert fresh.value == "돌파 없음"
+    near = next(c for c in result.checks if c.key == "near20")
+    assert not near.passed
+    assert not result.passed and result.plan is None and result.score == 0.0
 
 
 # ── 변동성 돌파 ───────────────────────────────────────────────────────────────
