@@ -6,9 +6,12 @@ from datetime import date, timedelta
 import pytest
 from sqlalchemy import delete, select
 
+from app.api import views
 from app.backtest.runner import run_backtest
+from app.broker.base import Quote
 from app.committee.llm import LlmError, LlmResult, LlmUsage
 from app.config import Settings
+from app.core import clock
 from app.core.clock import kst
 from app.data.sample import SampleProvider
 from app.data.universe import load_universe
@@ -401,6 +404,64 @@ async def test_scheduler_does_nothing_before_close_or_on_holidays(svc):
     assert calls == ["refresh"]
     assert Scheduler(svc)._service.kv.get(SCHEDULER_DONE_KEY) == "2026-11-13"  # 재시작해도 같은 날 다시 하지 않는다
     del svc.refresh_data
+
+
+async def test_scheduler_refreshes_quotes_every_few_minutes_only_while_the_market_is_open(svc):
+    calls = []
+
+    async def fake_quotes():
+        calls.append("quotes")
+        return 0
+
+    svc.refresh_quotes = fake_quotes  # type: ignore[method-assign]
+    scheduler = Scheduler(svc)
+    await scheduler.tick(kst(2026, 11, 13, 8, 59))  # 장 시작 전
+    await scheduler.tick(kst(2026, 11, 13, 9, 0))
+    await scheduler.tick(kst(2026, 11, 13, 9, 3))  # 아직 5분이 안 됐다
+    await scheduler.tick(kst(2026, 11, 13, 9, 5))
+    await scheduler.tick(kst(2026, 11, 13, 15, 31))  # 장 마감 뒤
+    await scheduler.tick(kst(2026, 11, 14, 10, 0))  # 토요일
+    assert calls == ["quotes", "quotes"]
+    del svc.refresh_quotes
+
+
+async def test_a_failed_quote_refresh_is_logged_once_a_day_and_does_not_break_the_tick(svc):
+    async def broken():
+        raise ConnectionError("키움 응답 없음")
+
+    svc.refresh_quotes = broken  # type: ignore[method-assign]
+    start = svc.ledger.last_seq("sim")
+    scheduler = Scheduler(svc)
+    await scheduler.tick(kst(2026, 11, 13, 9, 0))
+    await scheduler.tick(kst(2026, 11, 13, 9, 10))
+    assert len([e for e in _events_since(svc, start, "data") if "현재가" in e]) == 1
+    del svc.refresh_quotes
+
+
+async def test_live_quotes_are_shown_only_on_the_day_they_came_and_until_that_days_bars_arrive(svc, monkeypatch):
+    code = next(iter(svc.market.stocks))
+
+    class Quoting:
+        name = "quoting"
+
+        async def quotes(self, codes):
+            return {code: Quote(code, price=110, prev_close=100, open=101, high=111, low=99, volume=5)}
+
+    monkeypatch.setattr(svc, "provider", Quoting())
+    monkeypatch.setattr(svc, "quotes", {})
+    monkeypatch.setattr(svc, "quotes_at", None)
+    monkeypatch.setattr(clock, "now_kst", lambda: kst(2026, 11, 16, 10, 0))  # 마지막 일봉(11-13) 다음 거래일 장중
+    assert await svc.refresh_quotes() == 1
+    assert svc.status()["quotes_at"] == "2026-11-16T10:00+09:00"
+    live = views.stock_detail(svc, code)["live"]
+    assert (live["price"], live["change"], round(live["change_pct"], 2), live["at"]) == (110, 10, 0.1, "2026-11-16T10:00+09:00")
+
+    monkeypatch.setattr(clock, "now_kst", lambda: kst(2026, 11, 17, 8, 0))  # 다음 날 아침: 어제 받은 값은 보여 주지 않는다
+    assert svc.live_quotes() == {} and svc.status()["quotes_at"] is None
+
+    monkeypatch.setattr(clock, "now_kst", lambda: kst(END.year, END.month, END.day, 15, 0))  # 그날 일봉이 이미 있는 날
+    assert await svc.refresh_quotes() == 1
+    assert svc.live_quotes() == {} and views.stock_detail(svc, code)["live"] is None
 
 
 def _events_since(svc, seq: int, kind: str) -> list[str]:

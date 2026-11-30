@@ -105,7 +105,13 @@ function Rail({ status }: { status: Status | undefined }) {
             {status.data_day && (
               <>
                 <br />
-                일봉 {dayLabel(status.data_day)}까지 · {status.data_source === "naver" ? "네이버 금융" : status.data_source === "sample" ? "견본 데이터" : status.data_source}
+                일봉 {dayLabel(status.data_day)}까지 · {status.data_source === "naver" ? "네이버 금융" : status.data_source === "sample" ? "견본 데이터" : status.data_source === "kiwoom" ? "키움증권" : status.data_source}
+                {status.quotes_at && (
+                  <>
+                    <br />
+                    현재가 {dayLabel(status.quotes_at)} {status.quotes_at.slice(11, 16)} 기준
+                  </>
+                )}
               </>
             )}
           </p>
@@ -182,7 +188,14 @@ function StatusBar({ status }: { status: Status | undefined }) {
       {/* 자리가 모자라면 기준일 글자가 먼저 말줄임된다(엔진 상태·한도·멈추기는 줄이지 않는다) */}
       <span className="num hidden min-w-0 truncate text-ink-secondary md:inline">
         {status.env === "sim" ? (
-          status.sim_day ? <>기준일 {dayLabel(status.sim_day)}</> : <>아직 시작 전</>
+          status.sim_day ? (
+            <>
+              기준일 {dayLabel(status.sim_day)}
+              {status.quotes_at && <> · 현재가 {status.quotes_at.slice(11, 16)}</>}
+            </>
+          ) : (
+            <>아직 시작 전</>
+          )
         ) : (
           <>
             {PHASE_LABEL[status.session.phase]}

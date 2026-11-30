@@ -410,6 +410,41 @@ async def test_daily_bars_are_sorted_ascending_with_absolute_prices():
 
 
 @respx.mock
+async def test_index_bars_are_scaled_down_from_hundredths():
+    respx.post(f"{MOCK}/oauth2/token").respond(json=TOKEN_BODY)
+    route = respx.post(f"{MOCK}/api/dostk/chart").respond(json={
+        "inds_cd": "001",
+        "inds_dt_pole_qry": [
+            {"cur_prc": "509309", "trde_qty": "74600", "dt": "20261130", "open_pric": "501287", "high_pric": "512292", "low_pric": "501287"},
+            {"cur_prc": "491568", "trde_qty": "187629", "dt": "20261127", "open_pric": "472880", "high_pric": "492294", "low_pric": "468243"},
+        ], **OK})
+    bars = await KiwoomBroker(make_client()[0]).index_daily_bars("KOSPI", 10, base=date(2026, 11, 30))
+    assert body_of(route) == {"inds_cd": "001", "base_dt": "20261130"}
+    assert route.calls[-1].request.headers["api-id"] == "ka20006"
+    assert list(bars["close"]) == [4915.68, 5093.09]
+    assert (bars["open"].iloc[0], bars["volume"].iloc[0]) == (4728.8, 187_629)
+
+
+@respx.mock
+async def test_quotes_ask_for_at_most_100_codes_per_call_and_skip_blank_prices():
+    respx.post(f"{MOCK}/oauth2/token").respond(json=TOKEN_BODY)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked = json.loads(request.content)["stk_cd"].split("|")
+        rows = [{"stk_cd": c, "cur_prc": "" if c == "000003" else "-184500", "base_pric": "179100", "open_pric": "+182500",
+                 "high_pric": "+186900", "low_pric": "-181200", "trde_qty": "5885948"} for c in asked]
+        return httpx.Response(200, json={"atn_stk_infr": rows, **OK})
+
+    route = respx.post(f"{MOCK}/api/dostk/stkinfo").mock(side_effect=answer)
+    codes = [f"{n:06d}" for n in range(1, 144)]
+    quotes = await KiwoomBroker(make_client()[0]).quotes(codes)
+    assert [len(body_of(route, i)["stk_cd"].split("|")) for i in range(route.call_count)] == [100, 43]
+    assert len(quotes) == 142 and "000003" not in quotes
+    q = quotes["000001"]
+    assert (q.price, q.prev_close, q.open, q.high, q.low, q.volume) == (184_500, 179_100, 182_500, 186_900, 181_200, 5_885_948)
+
+
+@respx.mock
 async def test_quote_and_fundamentals_handle_signs_and_blanks():
     respx.post(f"{MOCK}/oauth2/token").respond(json=TOKEN_BODY)
     respx.post(f"{MOCK}/api/dostk/mrkcond").respond(json={"cur_prc": "-208500", "pred_close_pric": "209000", "open_pric": "+214000",

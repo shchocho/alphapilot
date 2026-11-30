@@ -33,6 +33,8 @@ log = logging.getLogger(__name__)
 EXCHANGE = "KRX"
 ORDER_TYPE_CODE = {"limit": "0", "market": "3"}  # trde_tp: 0 보통(지정가), 3 시장가
 CHART_LIST_KEYS = {"ka10081": "stk_dt_pole_chart_qry", "ka11081": "result_list"}
+INDEX_CODES = {"KOSPI": "001", "KOSDAQ": "101"}  # 업종 일봉(ka20006)의 inds_cd
+QUOTE_BATCH = 100  # ka10095는 한 번에 100종목까지. 143종목은 1634로 거절됐다(2026-11-30 모의 도메인 실측)
 # ka10099 orderWarning: 2 정리매매, 3 단기과열, 4 투자위험, 5 투자경고
 WARNING_LABELS = {"2": "정리매매", "3": "단기과열", "4": "투자위험", "5": "투자경고"}
 
@@ -158,30 +160,40 @@ class KiwoomBroker:
 
     async def daily_bars(self, code: str, count: int, *, base: date | None = None) -> pd.DataFrame:
         """수정주가 일봉. 최신 → 과거 순으로 오는 행을 날짜 오름차순으로 정리한다."""
-        base_dt = (base or date.today()).strftime("%Y%m%d")
-        list_key = CHART_LIST_KEYS[self._chart_api_id]
-        body = {"stk_cd": code, "base_dt": base_dt, "upd_stkpc_tp": "1"}
+        body = {"stk_cd": code, "base_dt": (base or date.today()).strftime("%Y%m%d"), "upd_stkpc_tp": "1"}
+        return _bars(await self._chart_rows(self._chart_api_id, body, CHART_LIST_KEYS[self._chart_api_id], count), count)
+
+    async def index_daily_bars(self, index: str, count: int, *, base: date | None = None) -> pd.DataFrame:
+        """지수 일봉(ka20006). index는 KOSPI·KOSDAQ. 값이 지수×100으로 온다(거래량은 천 주, 네이버 지수 봉과 같은 단위)."""
+        body = {"inds_cd": INDEX_CODES[index], "base_dt": (base or date.today()).strftime("%Y%m%d")}
+        return _bars(await self._chart_rows("ka20006", body, "inds_dt_pole_qry", count), count, divisor=100)
+
+    async def _chart_rows(self, api_id: str, body: dict[str, Any], list_key: str, count: int) -> list[dict[str, Any]]:
+        """차트 TR 연속조회. 한 쪽에 600행이 온다."""
         rows: list[dict[str, Any]] = []
         cont, next_key = False, ""
         for _ in range(10):
-            resp = await self._c.request(self._chart_api_id, "/api/dostk/chart", body, cont=cont, next_key=next_key)
+            resp = await self._c.request(api_id, "/api/dostk/chart", body, cont=cont, next_key=next_key)
             rows.extend(resp.body.get(list_key) or [])
             if len(rows) >= count or not resp.cont or not resp.next_key:
                 break
             cont, next_key = True, resp.next_key
-        records = []
-        for r in rows:
-            close, day = kw.kw_price(r.get("cur_prc")), str(r.get("dt", "")).strip()
-            if not close or len(day) != 8:
-                continue
-            records.append({
-                "date": pd.Timestamp(day), "open": kw.kw_price(r.get("open_pric")) or 0,
-                "high": kw.kw_price(r.get("high_pric")) or 0, "low": kw.kw_price(r.get("low_pric")) or 0,
-                "close": close, "volume": kw.kw_volume(r.get("trde_qty")) or 0,
-            })
-        if not records:
-            return empty_bars()
-        return clean_bars(pd.DataFrame(records).set_index("date")).tail(count)
+        return rows
+
+    async def quotes(self, codes: list[str]) -> dict[str, Quote]:
+        """여러 종목의 현재가(ka10095 관심종목정보). 값이 없는 종목(장 시작 전 등)은 빠진다."""
+        out: dict[str, Quote] = {}
+        for start in range(0, len(codes), QUOTE_BATCH):
+            resp = await self._c.request("ka10095", "/api/dostk/stkinfo", {"stk_cd": "|".join(codes[start : start + QUOTE_BATCH])})
+            for r in resp.body.get("atn_stk_infr") or []:
+                code, price = kw.normalize_code(r.get("stk_cd")), kw.kw_price(r.get("cur_prc"))
+                if not price:
+                    continue
+                out[code] = Quote(
+                    code=code, price=price, prev_close=kw.kw_price(r.get("base_pric")) or 0, open=kw.kw_price(r.get("open_pric")) or 0,
+                    high=kw.kw_price(r.get("high_pric")) or 0, low=kw.kw_price(r.get("low_pric")) or 0, volume=kw.kw_volume(r.get("trde_qty")),
+                )
+        return out
 
     async def fundamentals(self, code: str) -> Fundamentals:
         """주식기본정보(ka10001). PER·ROE는 외부 제공 값이라 주 1회 수준으로만 바뀐다."""
@@ -210,3 +222,20 @@ class KiwoomBroker:
                 "flags": flags, "nxt": str(r.get("nxtEnable", "")).strip() == "Y",
             })
         return out
+
+
+def _bars(rows: list[dict[str, Any]], count: int, *, divisor: int = 1) -> pd.DataFrame:
+    """차트 TR 행(최신 → 과거)을 날짜 오름차순 봉으로 정리한다."""
+    records = []
+    for r in rows:
+        close, day = kw.kw_price(r.get("cur_prc")), str(r.get("dt", "")).strip()
+        if not close or len(day) != 8:
+            continue
+        records.append({
+            "date": pd.Timestamp(day), "open": (kw.kw_price(r.get("open_pric")) or 0) / divisor,
+            "high": (kw.kw_price(r.get("high_pric")) or 0) / divisor, "low": (kw.kw_price(r.get("low_pric")) or 0) / divisor,
+            "close": close / divisor, "volume": kw.kw_volume(r.get("trde_qty")) or 0,
+        })
+    if not records:
+        return empty_bars()
+    return clean_bars(pd.DataFrame(records).set_index("date")).tail(count)

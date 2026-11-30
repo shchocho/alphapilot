@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     backup_keep: int = Field(14, ge=0, le=365, validation_alias="AP_BACKUP_KEEP")  # 하루 한 번 자동 백업을 몇 개 남길지(0이면 끔)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = Field("INFO", validation_alias="AP_LOG_LEVEL")
 
-    # 데이터
+    # 데이터. naver는 실제 시세다: 키움 키가 있으면 키움, 없거나 실패하면 네이버(app/data/kiwoom.py)
     data_provider: Literal["naver", "sample"] = Field("naver", validation_alias="AP_DATA_PROVIDER")
 
     # 실전 매매 잠금: 이 값이 참이 아니면 실전 전환 자체가 불가능하다.

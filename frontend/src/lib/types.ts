@@ -41,6 +41,8 @@ export interface Status {
   data_day: string | null;
   data_source: string;
   data_refreshed_at: string | null;
+  /** 장중 현재가를 받은 시각(ISO, 분 단위). 오늘 받은 값이 없으면 null */
+  quotes_at: string | null;
   has_data: boolean;
   behind_days: number;
   session: { phase: SessionPhase; seconds_to_close: number | null; now: string; calendar_confirmed_through: string };
@@ -407,6 +409,8 @@ export interface StockDetail {
   change: number;
   change_pct: number;
   prev_day: string | null;
+  /** 장중 현재가(받아 둔 것이 있을 때만). 등락은 전일 종가 대비 */
+  live?: { price: number; change: number; change_pct: number; at: string } | null;
   stats: { hi252: number | null; lo252: number | null; value20: number | null; atr_pct: number | null; rs: number | null; volume: number; vol_ratio: number | null };
   bars: { d: string; o: number; h: number; l: number; c: number; v: number }[];
   overlays: Record<"sma20" | "sma50" | "sma150" | "sma200", (number | null)[]>;

@@ -25,6 +25,7 @@ export default function StockPage() {
 
 function StockView({ s }: { s: StockDetail }) {
   const pending = s.intents.filter((intent) => intent.status === "pending_approval");
+  const now = s.live ?? { price: s.close, change: s.change, change_pct: s.change_pct };
   const actionable = s.techniques.find((t) => t.passed && t.plan);
   const lines = useMemo<PriceLine[]>(() => {
     if (s.position) {
@@ -57,13 +58,18 @@ function StockView({ s }: { s: StockDetail }) {
             </p>
           </div>
           <p className="num text-right">
-            <span className="text-h3 font-bold text-ink">{num(s.close)}원</span>{" "}
-            <Delta value={s.change} className="text-h6 font-semibold">
-              {num(Math.abs(s.change))} ({pct(s.change_pct)})
+            <span className="text-h3 font-bold text-ink">{num(now.price)}원</span>{" "}
+            <Delta value={now.change} className="text-h6 font-semibold">
+              {num(Math.abs(now.change))} ({pct(now.change_pct)})
             </Delta>
             <span className="block text-label text-ink-muted">
-              {dayLabel(s.as_of)} 종가 · {DATA_SOURCE[s.data_source] ?? s.data_source}
+              {s.live ? `${dayLabel(s.live.at)} ${s.live.at.slice(11, 16)} 현재가` : `${dayLabel(s.as_of)} 종가`} · {DATA_SOURCE[s.data_source] ?? s.data_source}
             </span>
+            {s.live && (
+              <span className="block text-label text-ink-muted">
+                차트와 점검표는 {dayLabel(s.as_of)} 종가 {num(s.close)}원 기준
+              </span>
+            )}
           </p>
         </div>
       </div>

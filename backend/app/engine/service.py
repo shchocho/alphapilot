@@ -17,12 +17,14 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.broker.base import Quote
 from app.committee.deliberation import deliberate_entry, deliberate_holding
 from app.committee.escalation import entry_branch, holding_branch, second_opinion
 from app.committee.llm import AnthropicLlm, LlmClient, LlmError, LlmUsage, close_llm
 from app.config import Settings
 from app.core import clock
 from app.core.models import Decision, Intent
+from app.data.kiwoom import KiwoomProvider
 from app.data.naver import NaverProvider
 from app.data.provider import INDEX_CODES, DailyBarProvider
 from app.data.sample import SampleProvider
@@ -129,7 +131,9 @@ class EngineService:
         self.store = BarStore(session_factory)
         self.ledger = Ledger(session_factory)
         self.bus = EventBus()
-        self.provider: DailyBarProvider = provider or (SampleProvider() if config.data_provider == "sample" else NaverProvider())
+        # 실데이터는 키움 키가 있으면 키움, 없거나 실패하면 네이버로 받는다(app/data/kiwoom.py)
+        self.provider: DailyBarProvider = provider or (
+            SampleProvider() if config.data_provider == "sample" else KiwoomProvider(config, NaverProvider()))
         self.market: Market | None = None
         self.regimes: list[RegimeState] = []
         self._prefilter: tuple[tuple, EntryPrefilter] | None = None
@@ -138,6 +142,9 @@ class EngineService:
         self.busy: str = ""
         self.last_error: str = ""
         self.data_refreshed_at: str | None = None
+        # 장중 현재가: 화면 표시용으로 메모리에만 둔다. 일봉 DB와 매매 판단에는 쓰지 않는다
+        self.quotes: dict[str, Quote] = {}
+        self.quotes_at: datetime | None = None
         # 내 종목 운용(app/sleeves). SleeveService가 붙으면 채운다: 일봉 갱신에 더할 종목, 장 마감 뒤 심의
         self.extra_codes: Callable[[], list[str]] = lambda: []
         self.sleeves: Any = None
@@ -207,6 +214,8 @@ class EngineService:
             self.busy = "일봉을 갱신하고 있습니다"
             self.bus.publish("status")
             try:
+                if bind := getattr(self.provider, "bind_loop", None):
+                    bind(asyncio.get_running_loop())
                 codes = [s.code for s in load_universe()] + list(INDEX_CODES)
                 codes += [c for c in self.extra_codes() if c not in codes]
                 report = await asyncio.to_thread(refresh_bars, self.provider, self.store, codes)
@@ -220,6 +229,27 @@ class EngineService:
             finally:
                 self.busy = ""
                 self.bus.publish("status")
+
+    async def refresh_quotes(self) -> int:
+        """장중 현재가를 받아 둔다. 받은 종목 수를 돌려준다(공급자가 현재가를 주지 않으면 0)."""
+        fetch = getattr(self.provider, "quotes", None)
+        if fetch is None:
+            return 0
+        codes = [s.code for s in load_universe()]
+        codes += [c for c in self.extra_codes() if c not in codes]
+        found = await fetch(codes)
+        if found:
+            self.quotes, self.quotes_at = found, clock.now_kst()
+            self.bus.publish("status")
+        return len(found)
+
+    def live_quotes(self) -> dict[str, Quote]:
+        """오늘 장중에 받은 현재가. 오늘 일봉이 이미 들어왔거나 지난 날 받은 값이면 비어 있다."""
+        if self.quotes_at is None or self.quotes_at.date() != clock.now_kst().date():
+            return {}
+        if self.market is not None and self.market.last_day() >= self.quotes_at.date():
+            return {}
+        return self.quotes
 
     def prefilter(self, cfg: EngineConfig) -> EntryPrefilter:
         assert self.market is not None
@@ -705,6 +735,7 @@ class EngineService:
             "automation_level": st.automation_level, "automation_label": AUTOMATION_LABELS[st.automation_level],
             "resume_check_required": st.resume_check_required, "decider": st.decider,
             "sim_day": sim_day, "data_day": data_day, "data_source": self.provider.name, "data_refreshed_at": self.data_refreshed_at,
+            "quotes_at": self.quotes_at.isoformat(timespec="minutes") if self.quotes_at and self.live_quotes() else None,
             "has_data": self.market is not None,
             "behind_days": self._behind_days(sim_day),
             "session": {"phase": phase, "seconds_to_close": clock.seconds_until_close(now), "now": now.isoformat(timespec="seconds"),

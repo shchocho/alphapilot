@@ -250,10 +250,15 @@ def stock_detail(svc: EngineService, code: str) -> dict[str, Any]:
     position = next((p for p in positions if p["code"] == code), None)
     rs = market.rs_pct.get(code)
     fund = market.fundamentals.get(code)
+    quote = svc.live_quotes().get(code)
     return {
         "as_of": feat.day(i).isoformat(), "code": code, "name": info.name, "market": info.market, "sector": info.sector,
         "close": round(close), "change": round(close - prev), "change_pct": close / prev - 1 if prev else 0.0,
         "prev_day": feat.day(i - 1).isoformat() if i > 0 else None,
+        # 장중 현재가(받아 둔 것이 있을 때만). 위의 close·차트·점검표는 기준일 일봉 그대로다
+        "live": {"price": quote.price, "change": quote.price - quote.prev_close,
+                 "change_pct": quote.price / quote.prev_close - 1 if quote.prev_close else 0.0,
+                 "at": svc.quotes_at.isoformat(timespec="minutes")} if quote and svc.quotes_at else None,
         "stats": {
             "hi252": _clean(float(feat.f["hi252"][i])), "lo252": _clean(float(feat.f["lo252"][i])), "value20": _clean(float(feat.f["value20"][i])),
             "atr_pct": _clean(float(feat.f["atr14"][i]) / close) if close else None, "rs": _clean(float(rs[i])) if rs is not None else None,
