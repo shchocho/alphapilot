@@ -10,12 +10,17 @@ from datetime import date
 
 from app.risk.limits import RiskLimits
 
+# 낙폭이 신규 중단 이상인데 다 팔고 이만큼 거래일이 지나면 고점 기준을 지금 자산으로 다시 잡는다.
+# 현금만 들고 있으면 자산이 움직이지 않아 낙폭이 스스로 줄 수 없기 때문이다(그대로 두면 영원히 못 산다).
+DRAWDOWN_COOLOFF_DAYS = 10
+
 
 @dataclass(slots=True)
 class BreakerState:
     new_buys_blocked: bool = False
     halt_engine: bool = False
     size_multiplier: float = 1.0
+    rebase_peak: bool = False  # True면 호출한 쪽이 고점 자산을 지금 자산으로 바꿔 저장한다
     reasons: list[str] = field(default_factory=list)
     daily_pct: float = 0.0
     weekly_pct: float = 0.0
@@ -25,7 +30,7 @@ class BreakerState:
     def to_dict(self) -> dict:
         return {
             "new_buys_blocked": self.new_buys_blocked, "halt_engine": self.halt_engine,
-            "size_multiplier": self.size_multiplier, "reasons": list(self.reasons),
+            "size_multiplier": self.size_multiplier, "rebase_peak": self.rebase_peak, "reasons": list(self.reasons),
             "daily_pct": round(self.daily_pct, 5), "weekly_pct": round(self.weekly_pct, 5),
             "monthly_pct": round(self.monthly_pct, 5), "drawdown_pct": round(self.drawdown_pct, 5),
         }
@@ -51,8 +56,12 @@ def evaluate_breakers(
     *,
     data_complete: bool = True,
     previous_trading_day: date | None = None,
+    holding: bool = True,
 ) -> BreakerState:
-    """history: 과거 일별 자산(오름차순, today 제외 가능). recent_exit_reasons: 최근 청산 (날짜, 사유, 손익) 오름차순."""
+    """history: 과거 일별 자산(오름차순, today 제외 가능). recent_exit_reasons: 최근 청산 (날짜, 사유, 손익) 오름차순.
+
+    holding: 지금 보유 종목이 있는지. 모르면 True(고점 기준을 다시 잡지 않는 쪽)로 둔다.
+    """
     state = BreakerState()
     if not data_complete:
         state.new_buys_blocked = True
@@ -81,6 +90,14 @@ def evaluate_breakers(
             state.reasons.append(f"{label} 손실 {value * 100:.1f}%가 한도 −{limit * 100:.0f}%에 닿았습니다")
 
     dd = -state.drawdown_pct
+    if dd >= limits.drawdown_block_pct and not holding and recent_exit_reasons:
+        last_exit = recent_exit_reasons[-1][0]
+        flat_days = sum(1 for d, _ in history if last_exit < d < today) + (1 if today > last_exit else 0)
+        if flat_days >= DRAWDOWN_COOLOFF_DAYS:
+            state.rebase_peak = True
+            state.drawdown_pct = 0.0
+            state.reasons.append(f"고점 대비 −{dd * 100:.1f}%였지만 다 팔고 {flat_days}거래일이 지나 낙폭 기준점을 지금 자산으로 다시 잡습니다")
+            dd = 0.0
     if dd >= limits.drawdown_halt_pct:
         state.halt_engine = True
         state.new_buys_blocked = True

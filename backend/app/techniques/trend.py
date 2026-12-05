@@ -63,6 +63,8 @@ def find_contractions(
     """최근 구간의 수축(고점 → 저점) 목록과, 마지막 고점의 봉 번호를 돌려준다.
 
     원소: (고점 봉, 고점 가격, 저점 봉, 저점 가격). i 시점까지의 값만 쓴다.
+    베이스는 구간의 가장 높은 고점에서 시작한다. 그보다 앞선 상승 중의 작은 눌림을 수축으로 세면
+    "점점 얕아짐" 판정이 거의 늘 깨지기 때문이다.
     """
     start = max(0, i - p.lookback + 1)
     threshold = feat.f["atr14"] * p.zigzag_atr_mult
@@ -71,6 +73,8 @@ def find_contractions(
     for a, b in zip(pivots, pivots[1:], strict=False):
         if a[2] == "H" and b[2] == "L":
             pairs.append((a[0], a[1], b[0], b[1]))
+    if pairs:
+        pairs = pairs[max(range(len(pairs)), key=lambda k: pairs[k][1]) :]
     return pairs[-p.max_contractions :], (pivots[-1][0] if pivots else i)
 
 

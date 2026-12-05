@@ -120,6 +120,8 @@ def run_backtest(
         draft = prepare_cycle(day, next_day, market, regimes[t], portfolio, cfg, equity_history=history,
                               recent_exits=exits[-10:], prefilter=prefilter, previous_day=calendar[t - 1] if t > 0 else None)
         history.append((day, equity))
+        if draft.breaker.rebase_peak:
+            portfolio.peak_equity = draft.equity
         if draft.breaker.halt_engine and result.halted_on is None:
             result.halted_on = day
         entries, holds = rules_decisions(draft)

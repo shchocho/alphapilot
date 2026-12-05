@@ -1,11 +1,11 @@
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from pydantic import ValidationError
 
 from app.core.market_rules import CostModel
 from app.core.models import Decision, EntryPlan, Position, StockInfo
-from app.risk.breakers import BreakerState, evaluate_breakers
+from app.risk.breakers import DRAWDOWN_COOLOFF_DAYS, BreakerState, evaluate_breakers
 from app.risk.exits import check_protective, check_quote, stop_reason, trailed_stop
 from app.risk.gate import GateContext, gate_buy, gate_sell
 from app.risk.limits import RiskLimits
@@ -259,6 +259,38 @@ def test_drawdown_ladder(equity, multiplier, blocked, halted):
     loose = RiskLimits(daily_loss_limit_pct=0.2, weekly_loss_limit_pct=0.3, monthly_loss_limit_pct=0.5)
     state = evaluate_breakers([(MON, equity)], TUE, equity, 100.0, [], loose)
     assert (state.size_multiplier, state.new_buys_blocked, state.halt_engine) == (multiplier, blocked, halted)
+
+
+EXIT_DAY = date(2026, 10, 20)
+
+
+def flat_after_exit(days: int, equity: float) -> tuple[list[tuple[date, float]], date]:
+    """EXIT_DAY에 다 팔고 오늘까지 days거래일째 현금만 들고 있는 기록. 반환: (과거 자산 기록, 오늘)."""
+    history = [(EXIT_DAY + timedelta(days=k), equity) for k in range(days)]
+    return history, EXIT_DAY + timedelta(days=days)
+
+
+@pytest.mark.parametrize("equity", [84.0, 79.0])  # 신규 매수 중단(−16%)과 엔진 정지(−21%)
+def test_drawdown_stop_lifts_after_staying_flat_for_the_cooloff(equity):
+    # 보유가 없으면 자산이 안 움직여 낙폭이 스스로 줄 수 없다. 쉬는 기간 뒤에는 기준점을 다시 잡아야 한다.
+    history, today = flat_after_exit(DRAWDOWN_COOLOFF_DAYS, equity)
+    state = evaluate_breakers(history, today, equity, 100.0, [(EXIT_DAY, "stop", -500.0)], LIMITS, holding=False)
+    assert not state.new_buys_blocked and not state.halt_engine
+    assert state.rebase_peak and state.size_multiplier == 1.0 and state.drawdown_pct == 0.0
+    assert "기준점" in state.reasons[-1]
+
+
+def test_drawdown_stop_stays_while_holding_or_before_the_cooloff_ends():
+    exits = [(EXIT_DAY, "stop", -500.0)]
+    history, today = flat_after_exit(DRAWDOWN_COOLOFF_DAYS, 84.0)
+    early_history, early_today = flat_after_exit(DRAWDOWN_COOLOFF_DAYS - 1, 84.0)
+    states = (
+        evaluate_breakers(history, today, 84.0, 100.0, exits, LIMITS),  # 보유 여부를 모르면 보유 중으로 본다
+        evaluate_breakers(early_history, early_today, 84.0, 100.0, exits, LIMITS, holding=False),
+        evaluate_breakers(history, today, 84.0, 100.0, [], LIMITS, holding=False),  # 언제 다 팔았는지 모름
+    )
+    for state in states:
+        assert state.new_buys_blocked and not state.rebase_peak
 
 
 def test_two_stop_outs_in_a_row_pause_new_buys_for_a_day():

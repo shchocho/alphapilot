@@ -13,6 +13,7 @@ from app.committee.llm import LlmError, LlmResult, LlmUsage
 from app.config import Settings
 from app.core import clock
 from app.core.clock import kst
+from app.core.models import Fill
 from app.data.sample import SampleProvider
 from app.data.universe import load_universe
 from app.engine import repo
@@ -21,6 +22,7 @@ from app.engine.core import EngineConfig
 from app.engine.scheduler import MAINTENANCE_DONE_KEY, SCHEDULER_DONE_KEY, Scheduler
 from app.engine.service import CAUGHT_UP_KEY, EngineError, EngineService
 from app.engine.settings import EngineSettings
+from app.risk.breakers import DRAWDOWN_COOLOFF_DAYS
 from app.risk.limits import RiskLimits
 from app.store.db import (
     KV,
@@ -350,6 +352,36 @@ async def test_liquidate_sells_every_position_on_the_next_trading_day(svc):
     with svc.sf() as s:
         assert repo.load_portfolio(s, "sim", 30_000_000).positions == {}
     assert sum(1 for t in rows(svc, TradeRow) if t.reason == "liquidate") == len(held)
+
+
+def _sold_everything_days_ago(svc, decision_day: date, flat_days: int, peak: float) -> None:
+    """decision_day 기준 flat_days거래일 전에 마지막 종목을 팔고 현금만 들고 있는 계좌(고점은 peak)."""
+    cal = svc.market.calendar
+    t = svc.market.cal_index(decision_day)
+    with svc.sf() as s, s.begin():
+        repo.get_account(s, "sim", 30_000_000).peak_equity = peak
+        repo.save_fill(s, "sim", Fill(cal[t - flat_days], "000001", "가짜", "sell", 10, 10_000, 0, 0, "stop", pnl=-1_000))
+        for day in cal[t - flat_days : t]:
+            repo.save_equity(s, "sim", day, 30_000_000.0, 30_000_000, 0.0, None)
+
+
+@pytest.mark.parametrize(("flat_days", "rebased"), [(DRAWDOWN_COOLOFF_DAYS, True), (3, False)])
+async def test_drawdown_stop_rebases_its_peak_only_after_the_cooloff(svc, prepared, flat_days, rebased):
+    decision_day = prepared[2]
+    peak = 30_000_000 / 0.84  # 고점 대비 −16%: 신규 매수 중단 구간
+    _sold_everything_days_ago(svc, decision_day, flat_days, peak)
+    svc.update_settings({"automation_level": 3})
+    await svc.advance(1)
+    with svc.sf() as s:
+        stored_peak = repo.get_account(s, "sim", 30_000_000).peak_equity
+    buys = [r for r in intents(svc, statuses=("approved",)) if r.side == "buy"]
+    breaker_notes = " ".join(r.summary for r in svc.ledger.rows(env="sim") if r.kind == "breaker")
+    if rebased:
+        assert stored_peak == pytest.approx(30_000_000)
+        assert "기준점" in breaker_notes and buys
+    else:
+        assert stored_peak == pytest.approx(peak)
+        assert "신규 매수를 중단" in breaker_notes and not buys
 
 
 def test_start_requires_data(prepared):

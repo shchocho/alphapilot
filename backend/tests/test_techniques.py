@@ -50,9 +50,9 @@ def test_trend_template_allows_one_failed_rule():
 
 # ── VCP ─────────────────────────────────────────────────────────────────────
 
-def vcp_closes(depths=(0.15, 0.08, 0.04), final=19_500.0) -> np.ndarray:
-    """상승 뒤 깊이가 depths인 수축이 차례로 나오는 종가."""
-    parts = [linear(8_000, 20_000, 260)]
+def vcp_closes(depths=(0.15, 0.08, 0.04), final=19_500.0, rise=None) -> np.ndarray:
+    """상승(rise, 20,000에서 끝남) 뒤 깊이가 depths인 수축이 차례로 나오는 종가."""
+    parts = [linear(8_000, 20_000, 260) if rise is None else rise]
     peak = 20_000.0
     legs = [(10, 10), (8, 8), (6, 6)]
     for depth, (down, up) in zip(depths, legs, strict=True):
@@ -87,6 +87,16 @@ def test_vcp_detects_tightening_contractions_and_plans_pivot_entry():
     assert plan.target == pytest.approx(plan.trigger + 2 * (plan.trigger - plan.stop), abs=tick_size(plan.target))
     for price in (plan.trigger, plan.stop, plan.chase_limit, plan.target):
         assert price % tick_size(price) == 0
+
+
+def test_vcp_counts_contractions_from_the_base_high_not_older_swings():
+    # 베이스 전 상승 중의 10% 눌림은 베이스의 수축이 아니다. 이것까지 세면 '점점 얕아짐'이 깨진다.
+    rise = np.concatenate([linear(8_000, 17_000, 200), linear(17_000, 15_300, 8), linear(15_300, 20_000, 52)])
+    closes = vcp_closes(rise=rise)
+    market = make_market({CODE: make_bars(closes, volumes=vcp_volumes(len(closes)))})
+    result = trend.vcp(market, CODE, last(market), P.vcp)
+    assert result.passed, [(c.key, c.value, c.passed) for c in result.checks]
+    assert next(c for c in result.checks if c.key == "contractions").value == 3
 
 
 def test_vcp_rejects_when_contractions_get_deeper():

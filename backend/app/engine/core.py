@@ -267,7 +267,7 @@ def prepare_cycle(
     prices = {code: float(feat.close[i]) for code, feat in market.stocks.items() if (i := feat.last_index_on_or_before(day)) is not None}
     equity = portfolio.equity(prices)
     breaker = evaluate_breakers(equity_history, day, equity, max(portfolio.peak_equity, equity), recent_exits, cfg.limits,
-                                data_complete=data_complete, previous_trading_day=previous_day)
+                                data_complete=data_complete, previous_trading_day=previous_day, holding=bool(portfolio.positions))
 
     # 보유 종목 점검
     holdings: list[Holding] = []

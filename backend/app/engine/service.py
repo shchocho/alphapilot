@@ -595,6 +595,8 @@ class EngineService:
         expires_at = datetime.combine(next_day, datetime.min.time(), tzinfo=clock.KST).replace(hour=15, minute=20).isoformat(timespec="seconds")
         approval_events: list[Event] = []
         with self.sf() as s, s.begin():
+            if draft.breaker.rebase_peak:
+                repo.get_account(s, env, st.sim_initial_cash).peak_equity = draft.equity
             for record in cycle.records:
                 repo.save_decision(s, env, record)
             for intent in cycle.intents:
