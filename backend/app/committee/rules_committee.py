@@ -66,7 +66,7 @@ def decide_regime_free_entry(code: str, name: str, seats: list[Signal], techniqu
     투표하지 않고 기법 신호로 '보통' 확신 매수한다. 크기는 관문이 기법의 위험·노출 한도로 정한다(docs/research/09)."""
     return Decision(
         code, name, "entry", "BUY", "medium",
-        thesis=f"{technique_name} 신호. 국면·추세 좌석과 상관없이 규칙으로 삽니다",
+        thesis=f"{technique_name} 신호. 투표 없이 규칙으로 삽니다(국면이 막힌 날은 좌석 평균 0 이상만 후보)",
         key_risks=[s.summary for s in seats if s.stance == "bearish"][:3],
         invalidation="종가가 전날보다 오르면 다음 날 시가 청산, 최대 보유일·비상 손절",
         dissent=_sentence(seats, "bearish"), source="rules", votes=votes(seats),

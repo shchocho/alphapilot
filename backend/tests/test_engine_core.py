@@ -6,6 +6,7 @@ import pytest
 from app.backtest import metrics
 from app.backtest.runner import run_backtest
 from app.core.models import Decision, Fill, Portfolio, Position, StockInfo
+from app.committee.seats import blend
 from app.data.sample import SampleProvider
 from app.engine.core import (
     EngineConfig,
@@ -235,6 +236,46 @@ def test_a_closed_regime_still_buys_an_oversold_rebound_with_a_limit_order_and_n
     buy = result.intents[0]
     assert (buy.code, buy.entry_type, buy.technique, buy.exit_rule) == (CODE, "limit", "oversold_rebound", "close_above_prev_close")
     assert buy.trigger is not None and buy.qty > 0
+
+
+def falling_index():
+    return make_bars(np.concatenate([np.full(260, 3000.0), linear(3000.0, 2500.0, 40)]), spread=0.003)
+
+
+def downtrend_oversold_bars():
+    closes = np.concatenate([10_000 * 0.998 ** np.arange(296), 10_000 * 0.998**295 * np.array([0.95, 0.91, 0.87, 0.84])])
+    return make_bars(closes, spread=0.02)
+
+
+def test_on_a_closed_regime_day_a_signal_that_cannot_buy_does_not_take_a_candidate_seat():
+    # 못 사는 돌파 신호가 후보 자리를 채워 반등 후보를 밀어내던 '우연한 거름'을 없앤다(docs/research/11 7절)
+    market, regime, portfolio = cycle_inputs({"000002": leader_bars(), CODE: oversold_bars()}, index=falling_index())
+    assert not regime.allow_new_buys
+    cfg = EngineConfig(enabled_techniques=("turtle", "oversold_rebound"), max_candidates=1)
+    draft = draft_for(market, regime, portfolio, cfg)
+    assert [(c.info.code, c.primary.key) for c in draft.candidates] == [(CODE, "oversold_rebound")]
+    assert [(info.code, why) for info, _, why in draft.precheck_blocked] == [("000002", "시장 국면이 신규 매수를 허용하지 않습니다")]
+    assert draft.ranked_out == [] and draft.signalled == 2
+
+
+def test_on_a_closed_regime_day_a_rebound_with_bearish_seats_is_skipped_and_logged():
+    market, regime, portfolio = cycle_inputs({CODE: downtrend_oversold_bars()}, index=falling_index())
+    assert not regime.allow_new_buys
+    cfg = EngineConfig(enabled_techniques=REBOUND)
+    draft = draft_for(market, regime, portfolio, cfg)
+    assert draft.candidates == [] and draft.signalled == 1
+    [(info, technique, why)] = draft.precheck_blocked
+    assert (info.code, technique) == (CODE, "과매도 반등") and "좌석 평균" in why
+    result = finalize_cycle(draft, *rules_decisions(draft), portfolio, cfg)
+    assert result.intents == [] and [e.kind for e in result.events].count("precheck") == 1
+
+
+def test_an_open_regime_does_not_check_the_seats_of_a_rebound():
+    market, regime, portfolio = cycle_inputs({CODE: downtrend_oversold_bars()})
+    assert regime.allow_new_buys
+    draft = draft_for(market, regime, portfolio, EngineConfig(enabled_techniques=REBOUND))
+    assert [c.primary.key for c in draft.candidates] == ["oversold_rebound"]
+    assert blend(draft.candidates[0].seats) < 0
 
 
 def test_a_losing_rebound_position_is_not_sent_for_review_and_sells_on_the_first_up_close():

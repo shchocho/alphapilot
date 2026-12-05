@@ -78,7 +78,7 @@ def metas(p: TechniqueParams = DEFAULT_PARAMS) -> tuple[TechniqueMeta, ...]:
             "변동성 큰 종목이 단기 과매도일 때, 다음 날 하루 더 빠지면 지정가로 사서 첫 상승 마감에 판다",
             (f"RSI(3) < {p.oversold.max_rsi3:g}", "변동성 상위 절반", f"지정가 = 저가 −{p.oversold.below_low * 100:g}%",
              "종가가 전날보다 오르면 다음 날 시가 청산", f"최대 {p.oversold.max_hold_days}일 보유", f"비상 손절 −{p.oversold.stop_pct * 100:.0f}%",
-             f"국면이 나빠도 총 노출 {p.oversold.exposure_floor * 100:.0f}%까지"),
+             f"국면이 나빠도 총 노출 {p.oversold.exposure_floor * 100:.0f}%까지", "국면이 막힌 날은 좌석 평균 0 이상만"),
             "1~5일", "일봉",
         ),
         TechniqueMeta(
@@ -96,7 +96,7 @@ ALL_KEYS: tuple[str, ...] = (trend.TREND_KEY, *ENTRY_KEYS, value.VALUE_KEY)
 # 기법이 겹칠 때 주문 계획으로 쓸 우선순위(보유 기간이 긴 추세 기법 먼저).
 PLAN_PRIORITY: tuple[str, ...] = (trend.VCP_KEY, momentum.CANSLIM_KEY, momentum.TURTLE_KEY, momentum.BURST_KEY, momentum.VOLBREAK_KEY,
                                   oversold.OVERSOLD_KEY)
-# 국면과 따로 움직이는 기법: 국면이 막은 날에도 후보로 내고, 위원회 투표 없이 규칙으로만 사고판다(docs/research/09).
+# 국면과 따로 움직이는 기법: 국면이 막은 날에도 후보로 내고(좌석 평균 0 이상만, docs/research/11), 위원회 투표 없이 규칙으로만 사고판다(docs/research/09).
 REGIME_FREE: tuple[str, ...] = (oversold.OVERSOLD_KEY,)
 
 

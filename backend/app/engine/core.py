@@ -299,8 +299,12 @@ def prepare_cycle(
     scanned = signalled = 0
     found: list[tuple[float, StockInfo, int, dict[str, TechniqueResult], TechniqueResult, list[Signal]]] = []
     # 국면이 매수를 막은 날: 국면과 따로 움직이는 기법만 살 수 있으니 그 계획을 쓴다.
+    # 못 사는 신호는 후보 자리를 차지하지 않고, 반등 후보는 좌석 평균이 0 이상일 때만 낸다. 못 사는 신호가 자리를 채워
+    # 반등 후보를 밀어내던 우연한 거름을 정해진 규칙으로 바꿨다(docs/research/11 7절: 시작일 4개, 변동성 돌파 유무 모두 같거나 나음)
     # 후보 순서는 평소대로 점수순이다. 반등 후보를 앞에 두면 4종목 자리와 위험 한도를 돌파 기법보다 먼저 써서 성적이 나빠졌다(docs/research/09 5-1)
     regime_free = tuple(k for k in cfg.enabled_techniques if k in registry.REGIME_FREE)
+    closed = not regime.allow_new_buys
+    skipped: list[tuple[float, StockInfo, str, str]] = []  # 국면이 막은 날 후보로 내지 않은 신호 (점수, 종목, 기법, 사유)
     for code, feat in market.stocks.items():
         if code in portfolio.positions or code in pending_codes:
             continue
@@ -315,12 +319,19 @@ def prepare_cycle(
             continue
         results = registry.evaluate_all(market, code, i, cfg.params)
         primary = registry.best_plan(results, cfg.enabled_techniques)
-        if primary is not None and not regime.allow_new_buys and primary.key not in registry.REGIME_FREE:
-            primary = registry.best_plan(results, regime_free) or primary
         if primary is None:
             continue
         signalled += 1
+        if closed and primary.key not in registry.REGIME_FREE:
+            free = registry.best_plan(results, regime_free)
+            if free is None:
+                skipped.append((primary.score, market.info[code], primary.name, "시장 국면이 신규 매수를 허용하지 않습니다"))
+                continue
+            primary = free
         seats = build_seats(market, code, i, results, regime)
+        if closed and (score := blend(seats)) < 0:
+            skipped.append((primary.score, market.info[code], primary.name, f"국면이 막힌 날은 좌석 평균 0 이상만 삽니다 (지금 {score:+.2f})"))
+            continue
         rank = 0.6 * primary.score + 0.4 * (blend(seats) + 1.0) * 50.0
         found.append((rank, market.info[code], i, results, primary, seats))
     found.sort(key=lambda row: (-row[0], row[1].code))
@@ -350,6 +361,9 @@ def prepare_cycle(
                                plan=plan, max_qty=max_qty, portfolio=_portfolio_note(portfolio, prices, equity, info, cfg.limits))
         candidates.append(Candidate(info, f"{day:%y%m%d}-{info.code}", rank, close, results, primary, seats, plan, max_qty, value20, context))
 
+    # 기록이 넘치지 않게 점수 높은 것만 남긴다(하락장에는 하루 80종목도 걸린다)
+    skipped.sort(key=lambda row: (-row[0], row[1].code))
+    blocked += [(info, name, why) for _, info, name, why in skipped[: cfg.max_candidates]]
     ranked_out = [(info, primary.name, primary.score) for _, info, _, _, primary, _ in found[cfg.max_candidates :]]
     return CycleDraft(day=day, next_day=next_day, regime=regime, breaker=breaker, equity=equity, prices=prices,
                       candidates=candidates, holdings=holdings, ranked_out=ranked_out, precheck_blocked=blocked,
