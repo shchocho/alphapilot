@@ -1,0 +1,1 @@
+{"sessions":[],"audit":[{"ts":"2026-12-06T00:14:22+09:00","actor":"admin","action":"engine_start","detail":{},"ip":""},{"ts":"2026-12-06T00:14:22+09:00","actor":"admin","action":"sim_reset","detail":{"start":"2026-08-08","initial_cash":30000000},"ip":""},{"ts":"2026-12-06T00:14:22+09:00","actor":"admin","action":"settings_engine","detail":{"keys":["decider"]},"ip":""}]}
