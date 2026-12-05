@@ -92,7 +92,7 @@ export interface IntentCard {
   side: "buy" | "sell";
   qty: number;
   status: string;
-  entry_type: "open" | "trigger" | "vb";
+  entry_type: "open" | "trigger" | "vb" | "limit";
   source: string;
   technique: string;
   technique_name?: string;
@@ -214,7 +214,7 @@ export interface Check {
 }
 
 export interface Plan {
-  entry_type: "open" | "trigger" | "vb";
+  entry_type: "open" | "trigger" | "vb" | "limit";
   stop: number;
   reference_price: number;
   trigger: number | null;

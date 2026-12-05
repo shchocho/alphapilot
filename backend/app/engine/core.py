@@ -35,13 +35,14 @@ from app.regime.regime import RegimeState
 from app.risk.breakers import BreakerState, evaluate_breakers
 from app.risk.gate import GateContext, GateResult, gate_buy, gate_sell
 from app.risk.limits import RiskLimits
-from app.techniques import momentum, registry
+from app.techniques import momentum, oversold, registry
 from app.techniques.params import DEFAULT_PARAMS, TechniqueParams
 
 REVIEW_BLEND_BELOW = 0.15  # 보유 종목: 좌석 종합이 이 값보다 낮으면 재심의
 REVIEW_LOSS_BELOW = -0.04  # 보유 종목: 평가손익이 이 값보다 낮으면 재심의
-EXIT_RULE_LABELS = {"close_below_sma50": "종가가 50일선 아래로 내려감", "close_below_low10": "10일 저가를 이탈함"}
-ENTRY_KIND_LABEL = {"open": "시가 매수", "trigger": "돌파 매수", "vb": "변동성 돌파 매수"}
+EXIT_RULE_LABELS = {"close_below_sma50": "종가가 50일선 아래로 내려감", "close_below_low10": "10일 저가를 이탈함",
+                    "close_above_prev_close": "종가가 전날보다 높게 마감함"}
+ENTRY_KIND_LABEL = {"open": "시가 매수", "trigger": "돌파 매수", "vb": "변동성 돌파 매수", "limit": "지정가 매수"}
 
 
 @dataclass(slots=True)
@@ -196,6 +197,8 @@ class EntryPrefilter:
             if momentum.VOLBREAK_KEY in enabled:
                 rng = f["range"] / c
                 mask |= (c > f["sma20"]) & (c > f["sma50"]) & (rng >= p.volbreak.min_range_pct) & (rng <= p.volbreak.max_range_pct) & (rs >= p.volbreak.min_rs)
+            if oversold.OVERSOLD_KEY in enabled:
+                mask |= f["rsi3"] < p.oversold.max_rsi3
         return mask
 
 
@@ -211,6 +214,9 @@ def exit_signals(pos: Position, feat: Features, i: int) -> list[str]:
         low10 = float(feat.f["lo10"][i])
         if not np.isnan(low10) and c < low10:
             out.append(EXIT_RULE_LABELS["close_below_low10"])
+    elif pos.exit_rule == "close_above_prev_close":
+        if i > 0 and c > float(feat.close[i - 1]):
+            out.append(EXIT_RULE_LABELS["close_above_prev_close"])
     return out
 
 
@@ -282,7 +288,9 @@ def prepare_cycle(
         close = float(feat.close[i])
         pnl_pct = close / pos.avg_price - 1 if pos.avg_price > 0 else 0.0
         signals = exit_signals(pos, feat, i)
-        needs_review = cfg.review_holdings and not signals and (blend(seats) < REVIEW_BLEND_BELOW or pnl_pct <= REVIEW_LOSS_BELOW)
+        # 국면과 따로 움직이는 기법(과매도 반등)은 좌석 점검으로 팔지 않는다: 떨어질 때 산 종목이라 늘 약세로 보인다
+        needs_review = (cfg.review_holdings and not signals and pos.technique not in registry.REGIME_FREE
+                        and (blend(seats) < REVIEW_BLEND_BELOW or pnl_pct <= REVIEW_LOSS_BELOW))
         context = HoldingContext(info=info, as_of=day, close=close, position=pos, seats=seats, regime=regime, pnl_pct=pnl_pct,
                                  techniques=results, portfolio=_portfolio_note(portfolio, prices, equity, info, cfg.limits))
         holdings.append(Holding(info, pos, close, pnl_pct, seats, results, signals, needs_review, context))
@@ -290,6 +298,9 @@ def prepare_cycle(
     # 후보 발굴
     scanned = signalled = 0
     found: list[tuple[float, StockInfo, int, dict[str, TechniqueResult], TechniqueResult, list[Signal]]] = []
+    # 국면이 매수를 막은 날: 국면과 따로 움직이는 기법만 살 수 있으니 그 계획을 쓴다.
+    # 후보 순서는 평소대로 점수순이다. 반등 후보를 앞에 두면 4종목 자리와 위험 한도를 돌파 기법보다 먼저 써서 성적이 나빠졌다(docs/research/09 5-1)
+    regime_free = tuple(k for k in cfg.enabled_techniques if k in registry.REGIME_FREE)
     for code, feat in market.stocks.items():
         if code in portfolio.positions or code in pending_codes:
             continue
@@ -304,6 +315,8 @@ def prepare_cycle(
             continue
         results = registry.evaluate_all(market, code, i, cfg.params)
         primary = registry.best_plan(results, cfg.enabled_techniques)
+        if primary is not None and not regime.allow_new_buys and primary.key not in registry.REGIME_FREE:
+            primary = registry.best_plan(results, regime_free) or primary
         if primary is None:
             continue
         signalled += 1
@@ -343,9 +356,16 @@ def prepare_cycle(
                       scanned=scanned, signalled=signalled)
 
 
+def rules_entry(cand: Candidate) -> Decision:
+    """규칙 위원회의 신규 매수 결론. 국면과 따로 움직이는 기법은 좌석 투표 없이 기법 신호로 정한다."""
+    if cand.primary.key in registry.REGIME_FREE:
+        return rules_committee.decide_regime_free_entry(cand.info.code, cand.info.name, cand.seats, cand.primary.name)
+    return rules_committee.decide_entry(cand.info.code, cand.info.name, cand.seats, cand.primary.name)
+
+
 def rules_decisions(draft: CycleDraft) -> tuple[dict[str, tuple[Decision, dict | None]], dict[str, tuple[Decision, dict | None]]]:
     """규칙 위원회로 모든 후보·보유 종목의 결론을 낸다. 반환: (후보 결론, 보유 결론) — 키는 종목코드."""
-    entries = {c.info.code: (rules_committee.decide_entry(c.info.code, c.info.name, c.seats, c.primary.name), None) for c in draft.candidates}
+    entries = {c.info.code: (rules_entry(c), None) for c in draft.candidates}
     holds = {
         h.info.code: (rules_committee.decide_holding(h.info.code, h.info.name, h.seats, []), None)
         for h in draft.holdings

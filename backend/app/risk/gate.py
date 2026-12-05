@@ -124,7 +124,7 @@ def gate_buy(decision: Decision, plan: EntryPlan, info: StockInfo, ctx: GateCont
     if ctx.breaker.halt_engine or ctx.breaker.new_buys_blocked:
         reason = ctx.breaker.reasons[0] if ctx.breaker.reasons else "회로차단기 작동"
         return _block(result, "circuit_breaker", reason)
-    if not ctx.allow_new_buys:
+    if not ctx.allow_new_buys and plan.regime_exempt_cap is None:
         return _block(result, "market_regime", "시장 국면이 신규 매수를 허용하지 않습니다")
     if ctx.blocked_flags:
         return _block(result, "stock_flags", "매매 제한 종목: " + ", ".join(sorted(ctx.blocked_flags)))
@@ -155,8 +155,9 @@ def gate_buy(decision: Decision, plan: EntryPlan, info: StockInfo, ctx: GateCont
     if risk_per_share <= 0:
         return _block(result, "stop_invalid", "손절가가 진입가보다 낮지 않습니다")
     risk_pct = risk_per_share / ref
-    if risk_pct > limits.max_stop_pct + 1e-9:
-        return _block(result, "max_stop", f"손절까지 {risk_pct * 100:.1f}%로 한도 {limits.max_stop_pct * 100:.0f}%를 넘습니다")
+    max_stop = plan.max_stop_pct if plan.max_stop_pct is not None else limits.max_stop_pct
+    if risk_pct > max_stop + 1e-9:
+        return _block(result, "max_stop", f"손절까지 {risk_pct * 100:.1f}%로 한도 {max_stop * 100:.0f}%를 넘습니다")
     result.steps.append(GateStep("max_stop", "pass", f"손절까지 {risk_pct * 100:.1f}%"))
 
     # 3) 비용
@@ -172,7 +173,8 @@ def gate_buy(decision: Decision, plan: EntryPlan, info: StockInfo, ctx: GateCont
 
     # 4) 위험 기준 수량
     fraction = min(1.0, max(0.0, decision.size_fraction))
-    budget = ctx.equity * limits.risk_per_trade_pct * CONVICTION_MULTIPLIER[decision.conviction] * ctx.breaker.size_multiplier * fraction
+    risk_per_trade = plan.risk_per_trade_pct if plan.risk_per_trade_pct is not None else limits.risk_per_trade_pct
+    budget = ctx.equity * risk_per_trade * CONVICTION_MULTIPLIER[decision.conviction] * ctx.breaker.size_multiplier * fraction
     qty = int(math.floor(budget / risk_per_share))
     result.base_qty = qty
     detail = f"위험 예산 {budget:,.0f}원 ÷ 1주 위험 {risk_per_share:,.0f}원 = {qty}주"
@@ -188,8 +190,10 @@ def gate_buy(decision: Decision, plan: EntryPlan, info: StockInfo, ctx: GateCont
     qty = _clamp(result, qty, sector_room, ref, "max_sector", f"업종({info.sector}) 비중 {limits.max_sector_pct * 100:.0f}%")
     heat_room = ctx.equity * limits.max_heat_pct - ctx.open_risk() - ctx.pending_risk
     qty = _clamp(result, qty, heat_room, risk_per_share, "max_heat", f"열린 위험 합계 {limits.max_heat_pct * 100:.0f}%")
-    exposure_room = ctx.equity * ctx.exposure_cap - ctx.invested() - ctx.pending_value
-    qty = _clamp(result, qty, exposure_room, ref, "exposure_cap", f"시장 국면 노출 상한 {ctx.exposure_cap * 100:.0f}%")
+    cap = ctx.exposure_cap if plan.regime_exempt_cap is None else max(ctx.exposure_cap, plan.regime_exempt_cap)
+    exposure_room = ctx.equity * cap - ctx.invested() - ctx.pending_value
+    label = "시장 국면 노출 상한" if cap == ctx.exposure_cap else "국면과 따로 움직이는 기법의 노출 상한"
+    qty = _clamp(result, qty, exposure_room, ref, "exposure_cap", f"{label} {cap * 100:.0f}%")
     cash_room = (ctx.cash - ctx.pending_value - ctx.equity * limits.min_cash_pct) / (1 + ctx.costs.commission_rate + ctx.costs.slippage_rate)
     qty = _clamp(result, qty, cash_room, ref, "cash", f"현금(최소 {limits.min_cash_pct * 100:.0f}% 유지)")
 

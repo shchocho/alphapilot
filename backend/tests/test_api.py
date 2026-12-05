@@ -473,7 +473,7 @@ def test_stock_detail_has_chart_checks_seats_and_regime(running, ctx):
     code = next(iter(service.market.stocks))
     data = client.get(f"/api/stocks/{code}").json()
     assert len(data["bars"]) == 260 and len(data["overlays"]["sma50"]) == 260
-    assert len(data["techniques"]) == 7 and len(data["seats"]) == 8
+    assert len(data["techniques"]) == 8 and len(data["seats"]) == 8
     assert data["regime"]["label"] and "stats" in data
     assert client.get("/api/stocks/999999").status_code == 409
     hits = client.get("/api/stocks/search", params={"q": data["name"][:2]}).json()["results"]

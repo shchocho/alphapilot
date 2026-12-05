@@ -83,6 +83,7 @@ def compute_features(code: str, bars: pd.DataFrame) -> Features:
     f["ema50"] = ind.ema(c, 50)
     f["atr14"] = ind.atr(h, l, c, 14)
     f["atr20"] = ind.atr(h, l, c, 20)
+    f["atr_pct"] = f["atr20"] / c  # 하루 변동폭(가격 대비). 종목끼리 순위를 매긴다(atr_pct_rank)
     f["hi252"] = ind.rolling_max(h, TRADING_DAYS_YEAR, min_periods=120)
     f["lo252"] = ind.rolling_min(l, TRADING_DAYS_YEAR, min_periods=120)
     f["vol10"] = ind.sma(v, 10)
@@ -97,6 +98,7 @@ def compute_features(code: str, bars: pd.DataFrame) -> Features:
     f["hi10_prev"] = ind.shift(ind.rolling_max(h, 10), 1)
     f["lo10_prev"] = f["lo10"]
     f["rsi2"] = ind.rsi(c, 2)
+    f["rsi3"] = ind.rsi(c, 3)
     f["ret1"] = ind.pct_change(c, 1)
     f["ret3"] = ind.pct_change(c, 3)
     f["roc20"] = ind.pct_change(c, 20)
@@ -194,6 +196,10 @@ def build_market(
         ranked = raw.rank(axis=1, pct=True) * 100.0
         for code, feat in stocks.items():
             rs_pct[code] = ranked[code].reindex(pd.DatetimeIndex(feat.dates)).to_numpy()
+        # 변동성 순위(0~100): 과매도 반등 기법은 그날 변동성이 큰 쪽 절반에서만 고른다
+        atr_rank = _wide(stocks, "atr_pct", cal_index).rank(axis=1, pct=True) * 100.0
+        for code, feat in stocks.items():
+            feat.f["atr_pct_rank"] = atr_rank[code].reindex(pd.DatetimeIndex(feat.dates)).to_numpy()
 
         close = _wide(stocks, "close", cal_index)
         sma20 = _wide(stocks, "sma20", cal_index)

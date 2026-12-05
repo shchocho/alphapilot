@@ -307,3 +307,25 @@ def test_same_day_stop_reports_zero_hold_days():
     sells = [f for f in result.fills if f.side == "sell"]
     assert sells and sells[0].reason == "stop"
     assert sells[0].hold_days == 0  # 산 날 바로 손절: 보유 0거래일
+
+
+def test_limit_buy_fills_when_the_low_reaches_it_at_the_better_of_open_and_limit():
+    touched = buy_intent(entry_type="limit", trigger=49_000, stop=39_200, trail_mult=None)
+    result = execute_day(D1, Portfolio(cash=1_000_000), [touched], {"000001": bar(50_000, 50_500, 48_500, 49_800)}, NO_COST)
+    assert (result.fills[0].reason, result.fills[0].price) == ("entry_limit", 49_000)
+
+    gapped = buy_intent(entry_type="limit", trigger=49_000, stop=39_200)
+    result = execute_day(D1, Portfolio(cash=1_000_000), [gapped], {"000001": bar(48_000, 48_800, 47_500, 48_500)}, NO_COST)
+    assert result.fills[0].price == 48_000  # 시가가 지정가보다 낮으면 시가에 산다
+
+    missed = buy_intent(entry_type="limit", trigger=49_000, stop=39_200)
+    result = execute_day(D1, Portfolio(cash=1_000_000), [missed], {"000001": bar(50_000, 50_500, 49_100, 50_200)}, NO_COST)
+    assert not result.fills and result.skipped[0][1] == "지정가 49,000원에 닿지 않았습니다"
+
+
+def test_limit_buy_that_falls_through_its_stop_the_same_day_is_sold_at_the_stop():
+    pf = Portfolio(cash=1_000_000)
+    intent = buy_intent(entry_type="limit", trigger=49_000, stop=45_000)
+    result = execute_day(D1, pf, [intent], {"000001": bar(50_000, 50_200, 44_000, 44_500)}, NO_COST)
+    assert [(f.reason, f.price) for f in result.fills] == [("entry_limit", 49_000), ("stop", 45_000)]
+    assert "000001" not in pf.positions

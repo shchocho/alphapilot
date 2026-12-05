@@ -9,6 +9,9 @@
 돌파형 매수는 그 주문을 장중에 정각 확인(EngineService.watch_breakouts)했으면 그 기록으로 판정한다:
 10~15시 정각에 기준가 위였던 주문만 확인 15분 뒤 현재가에 산다(가짜 돌파 거르기, docs/research/08 7절).
 확인한 적이 없는 주문(백테스트·지난 구간 재생·서버가 장중에 꺼진 날)은 일봉 규칙(기준가에 닿으면 체결)을 쓴다.
+
+지정가 매수(과매도 반등)는 저가가 지정가 이하이면 min(시가, 지정가)에 산다. 지정가에 산 뒤 손절가까지 내려갔으면
+(저가 ≤ 손절가) 그날 손절가에 판다. 지정가가 손절가보다 위라 손절은 반드시 체결 뒤의 일이다.
 """
 
 from __future__ import annotations
@@ -159,9 +162,10 @@ def execute_day(day: date, portfolio: Portfolio, intents: list[Intent], bars: di
             reason, raw = hit
             result.fills.append(_sell(portfolio, pos, raw, day, reason, costs))
 
-    # 4) 장중 돌파 진입
+    # 4) 장중 돌파 진입·지정가 매수
+    limit_today: set[str] = set()
     for intent in approved:
-        if intent.side != "buy" or intent.entry_type not in ("trigger", "vb"):
+        if intent.side != "buy" or intent.entry_type not in ("trigger", "vb", "limit"):
             continue
         bar = bars.get(intent.code)
         if bar is None or bar.volume <= 0:
@@ -169,6 +173,19 @@ def execute_day(day: date, portfolio: Portfolio, intents: list[Intent], bars: di
             continue
         if intent.code in portfolio.positions:
             skip(intent, "이미 보유 중입니다")
+            continue
+        if intent.entry_type == "limit":
+            limit = intent.trigger or 0
+            if limit <= 0 or bar.low > limit:
+                skip(intent, f"지정가 {limit:,}원에 닿지 않았습니다")
+                continue
+            fill, why = _buy(portfolio, intent, min(bar.open, float(limit)), day, "entry_limit", costs, intent.stop or 0)
+            if fill is None:
+                skip(intent, why)
+                continue
+            intent.status = "filled"
+            result.fills.append(fill)
+            limit_today.add(intent.code)
             continue
         trigger, stop, chase = breakout_levels(intent, bar.open)
         reason = "entry_vb" if intent.entry_type == "vb" else "entry_trigger"
@@ -206,6 +223,11 @@ def execute_day(day: date, portfolio: Portfolio, intents: list[Intent], bars: di
         bar = bars.get(code)
         if pos is not None and bar is not None and bar.close <= pos.stop:
             result.fills.append(_sell(portfolio, pos, bar.close, day, stop_reason(pos), costs))
+    for code in limit_today:
+        pos = portfolio.positions.get(code)
+        bar = bars.get(code)
+        if pos is not None and bar is not None and bar.low <= pos.stop < pos.avg_price:
+            result.fills.append(_sell(portfolio, pos, float(pos.stop), day, stop_reason(pos), costs))
     return result
 
 

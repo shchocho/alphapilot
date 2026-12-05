@@ -39,9 +39,11 @@ from app.engine.core import (
     finalize_cycle,
     prepare_cycle,
     rules_decisions,
+    rules_entry,
 )
 from app.engine.settings import AUTOMATION_LABELS, ENV_LABELS, STATE_LABELS, EngineSettings, KVStore
 from app.engine.sim import breakout_levels, end_of_day, execute_day
+from app.techniques.registry import REGIME_FREE
 from app.indicators.features import Market, build_market
 from app.journal.ledger import Ledger
 from app.regime.regime import RegimeState, compute_regime
@@ -51,7 +53,7 @@ from app.store.db import AccountRow, AiUsageRow, EquityRow, IntentRow
 log = logging.getLogger(__name__)
 
 FILL_SUMMARY = {
-    "entry_open": "시가 매수", "entry_trigger": "돌파 매수", "entry_vb": "변동성 돌파 매수",
+    "entry_open": "시가 매수", "entry_trigger": "돌파 매수", "entry_vb": "변동성 돌파 매수", "entry_limit": "지정가 매수",
     "stop": "손절", "trail_stop": "추적 손절", "target": "목표가 익절", "next_open_exit": "다음 날 시가 청산",
     "time_exit": "보유 기간 만료 청산", "rule_exit": "청산 규칙 매도", "committee_sell": "위원회 매도",
     "liquidate": "전량 매도", "manual": "수동 주문",
@@ -698,12 +700,17 @@ class EngineService:
         entries: dict[str, tuple[Decision, dict | None]] = {}
         holds: dict[str, tuple[Decision, dict | None]] = {}
         review_targets = [h for h in draft.holdings if h.needs_review]
-        if not draft.candidates and not review_targets:
+        # 국면과 따로 움직이는 기법은 AI 심의 없이 규칙으로(docs/research/09). AI가 없거나 실패해도 그대로다
+        for cand in draft.candidates:
+            if cand.primary.key in REGIME_FREE:
+                entries[cand.info.code] = (rules_entry(cand), None)
+        ai_cands = [c for c in draft.candidates if c.primary.key not in REGIME_FREE]
+        if not ai_cands and not review_targets:
             return entries, holds
         try:
             llm = self.make_llm(st)
         except LlmError as exc:
-            for cand in draft.candidates:
+            for cand in ai_cands:
                 entries[cand.info.code] = (Decision(cand.info.code, cand.info.name, "entry", "HOLD", "very_low", thesis="AI 판단을 받지 못해 보류합니다",
                                                     source="ai", status="review", status_detail=str(exc)), None)
             for h in review_targets:
@@ -717,7 +724,7 @@ class EngineService:
                 self.bus.publish("status")
                 decision, transcript = await deliberate_holding(h.context, llm, budget, depth=st.ai_depth)
                 holds[h.info.code] = (decision, transcript.to_dict())
-            for cand in draft.candidates:
+            for cand in ai_cands:
                 self.busy = f"AI 위원회: {cand.info.name} 심의"
                 self.bus.publish("status")
                 decision, transcript = await deliberate_entry(cand.context, llm, budget, depth=st.ai_depth)
@@ -729,7 +736,8 @@ class EngineService:
     async def _branch_decisions(self, draft: CycleDraft, st: EngineSettings) -> tuple[dict[str, tuple[Decision, dict | None]], dict[str, tuple[Decision, dict | None]]]:
         """규칙으로 결론을 내고, 애매한 분기(committee/escalation.py)에서만 Claude에게 묻는다. AI를 못 쓰면 규칙 결론 그대로다."""
         entries, holds = rules_decisions(draft)
-        asks = [(entries, c.info, c.context, why) for c in draft.candidates if (why := entry_branch(c.seats, entries[c.info.code][0]))]
+        asks = [(entries, c.info, c.context, why) for c in draft.candidates
+                if c.primary.key not in REGIME_FREE and (why := entry_branch(c.seats, entries[c.info.code][0]))]
         asks += [(holds, h.info, h.context, why) for h in draft.holdings
                  if h.info.code in holds and (why := holding_branch(h.seats, holds[h.info.code][0], h.pnl_pct))]
         if not asks:

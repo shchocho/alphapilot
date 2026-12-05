@@ -398,3 +398,17 @@ def test_breakers_skip_drawdown_when_no_peak_is_known():
     state = evaluate_breakers([], TUE, 100.0, 0.0, [], LIMITS)
     assert state.drawdown_pct == 0.0
     assert not state.new_buys_blocked
+
+
+def test_regime_free_plan_passes_a_closed_regime_with_its_own_stop_risk_and_exposure_floor():
+    # 과매도 반등: 손절 20%(기본 한도 8%면 막힌다), 거래당 위험 2.5%, 국면 노출 상한 10%여도 30%까지
+    rebound = EntryPlan(entry_type="limit", trigger=40_000, stop=32_000, reference_price=40_000.0, trail_mult=None,
+                        regime_exempt_cap=0.30, max_stop_pct=0.21, risk_per_trade_pct=0.025)
+    held = {"000002": position(qty=500, avg=50_000.0, sector="금융")}  # 2,500만 원 투자 중
+    context = ctx(positions=held, prices={"000002": 50_000.0}, allow_new_buys=False, exposure_cap=0.10)
+    result = gate_buy(decision(), rebound, INFO, context, LIMITS)
+    assert result.approved
+    assert result.base_qty == 312  # 1억 × 2.5% ÷ 1주 위험 8,000원
+    assert result.qty == 125  # 1억 × 30% − 2,500만 = 500만 원
+    assert "exposure_cap" in result.reduced_by
+    assert not gate_buy(decision(), plan(), INFO, context, LIMITS).approved  # 보통 계획은 여전히 국면에서 막힌다

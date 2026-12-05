@@ -10,7 +10,7 @@ from datetime import date
 from typing import Any, Literal
 
 Side = Literal["buy", "sell"]
-EntryType = Literal["open", "trigger", "vb"]
+EntryType = Literal["open", "trigger", "vb", "limit"]
 Action = Literal["BUY", "SELL", "HOLD"]
 Conviction = Literal["very_low", "low", "medium", "high", "very_high"]
 Env = Literal["sim", "mock", "live"]
@@ -67,7 +67,7 @@ class EntryPlan:
     entry_type: EntryType
     stop: int
     reference_price: float  # 수량 계산 기준이 되는 예상 진입가
-    trigger: int | None = None  # entry_type == "trigger": 이 가격 이상에서 진입
+    trigger: int | None = None  # entry_type == "trigger": 이 가격 이상에서 진입. "limit": 이 가격 이하에서 진입(지정가)
     chase_limit: int | None = None  # 이 가격을 넘으면 따라 사지 않는다
     vb_k: float | None = None  # entry_type == "vb": 목표가 = 당일 시가 + k × 전일 범위
     vb_range: float | None = None
@@ -75,7 +75,12 @@ class EntryPlan:
     trail_mult: float | None = 2.0  # 추적 손절: 최고 종가 − trail_mult × ATR
     exit_on_next_open: bool = False
     max_hold_days: int | None = None
-    exit_rule: str | None = None  # "close_below_sma50" | "close_below_low10"
+    exit_rule: str | None = None  # "close_below_sma50" | "close_below_low10" | "close_above_prev_close"
+    # 국면과 따로 움직이는 기법(과매도 반등): 국면 관문을 건너뛰고, 총 노출 상한을 최소 이 값으로 본다
+    regime_exempt_cap: float | None = None
+    # 기법이 정한 손절 한도·거래당 위험. 비어 있으면 RiskLimits 값(비상 손절을 멀리 두는 기법용)
+    max_stop_pct: float | None = None
+    risk_per_trade_pct: float | None = None
 
     @property
     def risk_per_share(self) -> float:
@@ -247,7 +252,7 @@ class Fill:
     price: int
     fee: int
     tax: int
-    reason: str  # entry_open | entry_trigger | entry_vb | stop | trail_stop | target | next_open_exit | time_exit | rule_exit | committee_sell | liquidate | manual
+    reason: str  # entry_open | entry_trigger | entry_vb | entry_limit | stop | trail_stop | target | next_open_exit | time_exit | rule_exit | committee_sell | liquidate | manual
     chain_id: str = ""
     intent_id: str | None = None
     technique: str = ""

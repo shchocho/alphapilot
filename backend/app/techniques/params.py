@@ -74,6 +74,19 @@ class VolBreakoutParams:
 
 
 @dataclass(frozen=True, slots=True)
+class OversoldParams:
+    """과매도 반등. 값은 docs/research/09 검증(2.3년, 변형 11가지 모두 수익)에서 고른 기본형."""
+
+    max_rsi3: float = 10.0  # 종가 RSI(3)가 이 값 아래
+    min_atr_rank: float = 50.0  # 그날 변동성(ATR20 ÷ 종가) 순위가 상위 절반
+    below_low: float = 0.01  # 다음 날 지정가 = 오늘 저가 × (1 − 1%)
+    stop_pct: float = 0.20  # 비상 손절: 지정가 −20%. 반등 기법은 가까운 손절이 성과를 망친다(09 4-2절)
+    risk_per_trade_pct: float = 0.025  # 거래당 위험 2.5% ÷ 손절 20% = 종목당 약 12.5%
+    exposure_floor: float = 0.30  # 국면 노출 상한이 이보다 낮아도 반등 매수는 총 노출 30%까지 허용
+    max_hold_days: int = 5
+
+
+@dataclass(frozen=True, slots=True)
 class ValueParams:
     cheap_percentile: float = 35.0  # 업종 안 PER·PBR 백분위가 이 값 이하면 저평가
     quality_percentile: float = 60.0  # 업종 안 ROE 백분위가 이 값 이상이면 우량
@@ -88,6 +101,7 @@ class TechniqueParams:
     burst: BurstParams = field(default_factory=BurstParams)
     turtle: TurtleParams = field(default_factory=TurtleParams)
     volbreak: VolBreakoutParams = field(default_factory=VolBreakoutParams)
+    oversold: OversoldParams = field(default_factory=OversoldParams)
     value: ValueParams = field(default_factory=ValueParams)
 
 

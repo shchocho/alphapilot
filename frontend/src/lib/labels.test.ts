@@ -33,6 +33,9 @@ describe("주문 계획 설명", () => {
     expect(entryText({ side: "buy", entry_type: "trigger", trigger: 50_000, chase_limit: 51_500 })).toBe("10~15시 정각에 50,000원 위면 15분 뒤 매수 (51,500원 위로는 따라 사지 않음)");
     expect(entryText({ side: "buy", entry_type: "open", trigger: null, chase_limit: null })).toBe("다음 거래일 시가에 매수");
   });
+  it("지정가 매수는 그 가격 이하로 내려와야 산다고 적는다", () => {
+    expect(entryText({ side: "buy", entry_type: "limit", trigger: 9_870, chase_limit: null })).toBe("다음 거래일에 9,870원 이하로 내려오면 지정가 매수");
+  });
   it("변동성 돌파는 기준 가격이 아직 없어도 설명한다", () => {
     expect(entryText({ side: "buy", entry_type: "vb", trigger: null, chase_limit: null })).toContain("다음 날 시가에 청산");
   });

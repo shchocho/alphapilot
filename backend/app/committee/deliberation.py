@@ -180,7 +180,8 @@ def _regime_block(regime: RegimeState) -> dict[str, Any]:
 
 def build_entry_report(ctx: EntryContext, *, anonymize: bool = False) -> str:
     plan = ctx.plan
-    entry_kind = {"open": "다음 거래일 시가 매수", "trigger": "돌파 기준가 도달 시 매수", "vb": "변동성 돌파(시가 + k×전일 범위) 도달 시 매수, 그다음 거래일 시가 매도"}[plan.entry_type]
+    entry_kind = {"open": "다음 거래일 시가 매수", "trigger": "돌파 기준가 도달 시 매수", "vb": "변동성 돌파(시가 + k×전일 범위) 도달 시 매수, 그다음 거래일 시가 매도",
+                  "limit": "지정가(그 가격 이하에서만) 매수"}[plan.entry_type]
     report = {
         "문서": "신규 매수 심의 리포트",
         "기준일": "비공개" if anonymize else ctx.as_of.isoformat(),

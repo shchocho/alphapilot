@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 
 from app.core.models import TechniqueResult
 from app.indicators.features import Market
-from app.techniques import momentum, trend, value
+from app.techniques import momentum, oversold, trend, value
 from app.techniques.params import DEFAULT_PARAMS, TechniqueParams
 
 
@@ -74,6 +74,14 @@ def metas(p: TechniqueParams = DEFAULT_PARAMS) -> tuple[TechniqueMeta, ...]:
             "1일", "일봉 + 장중 시세",
         ),
         TechniqueMeta(
+            oversold.OVERSOLD_KEY, "과매도 반등", "Larry Connors 계열 (RSI 단기 과매도)", "entry",
+            "변동성 큰 종목이 단기 과매도일 때, 다음 날 하루 더 빠지면 지정가로 사서 첫 상승 마감에 판다",
+            (f"RSI(3) < {p.oversold.max_rsi3:g}", "변동성 상위 절반", f"지정가 = 저가 −{p.oversold.below_low * 100:g}%",
+             "종가가 전날보다 오르면 다음 날 시가 청산", f"최대 {p.oversold.max_hold_days}일 보유", f"비상 손절 −{p.oversold.stop_pct * 100:.0f}%",
+             f"국면이 나빠도 총 노출 {p.oversold.exposure_floor * 100:.0f}%까지"),
+            "1~5일", "일봉",
+        ),
+        TechniqueMeta(
             value.VALUE_KEY, "가치 점검", "Benjamin Graham · Peter Lynch", "value",
             "같은 업종 안에서 싸고(PER·PBR) 돈을 잘 버는(ROE) 회사",
             (f"PER 또는 PBR 업종 백분위 ≤ {p.value.cheap_percentile:.0f}", f"ROE 업종 백분위 ≥ {p.value.quality_percentile:.0f}", "흑자"),
@@ -82,10 +90,14 @@ def metas(p: TechniqueParams = DEFAULT_PARAMS) -> tuple[TechniqueMeta, ...]:
     )
 
 
-ENTRY_KEYS: tuple[str, ...] = (trend.VCP_KEY, momentum.CANSLIM_KEY, momentum.BURST_KEY, momentum.TURTLE_KEY, momentum.VOLBREAK_KEY)
+ENTRY_KEYS: tuple[str, ...] = (trend.VCP_KEY, momentum.CANSLIM_KEY, momentum.BURST_KEY, momentum.TURTLE_KEY, momentum.VOLBREAK_KEY,
+                               oversold.OVERSOLD_KEY)
 ALL_KEYS: tuple[str, ...] = (trend.TREND_KEY, *ENTRY_KEYS, value.VALUE_KEY)
 # 기법이 겹칠 때 주문 계획으로 쓸 우선순위(보유 기간이 긴 추세 기법 먼저).
-PLAN_PRIORITY: tuple[str, ...] = (trend.VCP_KEY, momentum.CANSLIM_KEY, momentum.TURTLE_KEY, momentum.BURST_KEY, momentum.VOLBREAK_KEY)
+PLAN_PRIORITY: tuple[str, ...] = (trend.VCP_KEY, momentum.CANSLIM_KEY, momentum.TURTLE_KEY, momentum.BURST_KEY, momentum.VOLBREAK_KEY,
+                                  oversold.OVERSOLD_KEY)
+# 국면과 따로 움직이는 기법: 국면이 막은 날에도 후보로 내고, 위원회 투표 없이 규칙으로만 사고판다(docs/research/09).
+REGIME_FREE: tuple[str, ...] = (oversold.OVERSOLD_KEY,)
 
 
 def evaluate_all(market: Market, code: str, i: int, p: TechniqueParams = DEFAULT_PARAMS) -> dict[str, TechniqueResult]:
@@ -98,6 +110,7 @@ def evaluate_all(market: Market, code: str, i: int, p: TechniqueParams = DEFAULT
         momentum.BURST_KEY: momentum.momentum_burst(market, code, i, p.burst),
         momentum.TURTLE_KEY: momentum.turtle(market, code, i, p.turtle),
         momentum.VOLBREAK_KEY: momentum.volatility_breakout(market, code, i, p.volbreak),
+        oversold.OVERSOLD_KEY: oversold.oversold_rebound(market, code, i, p.oversold),
         value.VALUE_KEY: value.value_check(market, code, i, p.value),
     }
 

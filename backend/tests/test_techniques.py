@@ -3,7 +3,8 @@ import pytest
 
 from app.core.market_rules import tick_size
 from app.indicators.features import Fundamentals
-from app.techniques import momentum, registry, trend, value
+from app.core.market_rules import round_down_tick, round_up_tick
+from app.techniques import momentum, oversold, registry, trend, value
 from app.techniques.params import DEFAULT_PARAMS as P
 from tests.helpers import flat_bars, linear, make_bars, make_market, rising_index
 
@@ -368,3 +369,34 @@ def test_metas_cover_all_keys_with_rule_chips():
     metas = registry.metas()
     assert [m.key for m in metas] == list(registry.ALL_KEYS)
     assert all(m.rules and m.summary and m.origin for m in metas)
+
+
+# ── 과매도 반등 ───────────────────────────────────────────────────────────────
+
+def sharp_drop(spread: float):
+    closes = np.concatenate([10_000 * 1.002 ** np.arange(80), 10_160 * np.array([0.95, 0.91, 0.87])])
+    return make_bars(closes, spread=spread)
+
+
+def test_oversold_rebound_plans_a_limit_below_todays_low_for_a_volatile_stock_after_a_sharp_drop():
+    market = make_market({CODE: sharp_drop(spread=0.02)})
+    i = last(market)
+    result = oversold.oversold_rebound(market, CODE, i, P.oversold)
+    assert result.passed and result.score > 90
+    plan = result.plan
+    assert plan.entry_type == "limit"
+    assert plan.trigger == round_down_tick(float(market.stocks[CODE].low[i]) * 0.99)
+    assert plan.stop == round_up_tick(plan.trigger * 0.80)
+    assert (plan.exit_rule, plan.max_hold_days, plan.trail_mult) == ("close_above_prev_close", 5, None)
+    assert (plan.regime_exempt_cap, plan.risk_per_trade_pct) == (0.30, 0.025)
+
+
+def test_oversold_rebound_skips_a_quiet_stock_and_a_stock_that_is_not_oversold():
+    loud = {f"9{k:05d}": make_bars(10_000 * (1 + 0.03 * np.sin(np.arange(83) * 1.7)), spread=0.05) for k in range(12)}
+    market = make_market({CODE: sharp_drop(spread=0.002), **loud})  # 더 출렁이는 종목이 절반을 넘는다
+    result = oversold.oversold_rebound(market, CODE, last(market), P.oversold)
+    assert next(c for c in result.checks if c.key == "rsi3").passed
+    assert not next(c for c in result.checks if c.key == "atr_rank").passed and not result.passed
+
+    rising = make_market({CODE: make_bars(10_000 * 1.004 ** np.arange(83), spread=0.02)})
+    assert not oversold.oversold_rebound(rising, CODE, last(rising), P.oversold).passed

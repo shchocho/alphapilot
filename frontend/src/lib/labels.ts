@@ -115,16 +115,18 @@ export function entryText(card: Pick<IntentCard, "side" | "entry_type" | "trigge
   }
   if (card.entry_type === "vb" && card.trigger) return `10~15시 정각에 ${num(card.trigger)}원 위면 15분 뒤 매수하고 다음 날 시가에 청산`;
   if (card.entry_type === "vb") return "10~15시 정각에 변동성 돌파 가격 위면 15분 뒤 매수하고 다음 날 시가에 청산";
+  if (card.entry_type === "limit" && card.trigger) return `다음 거래일에 ${num(card.trigger)}원 이하로 내려오면 지정가 매수`;
   return "다음 거래일 시가에 매수";
 }
 
 export function planText(plan: Plan): string {
   if (plan.entry_type === "trigger" && plan.trigger) return `${num(plan.trigger)}원 돌파 시 매수`;
   if (plan.entry_type === "vb") return plan.trigger ? `${num(plan.trigger)}원 돌파 시 매수, 다음 날 시가 청산` : "변동성 돌파 시 매수, 다음 날 시가 청산";
+  if (plan.entry_type === "limit" && plan.trigger) return `${num(plan.trigger)}원 이하 지정가 매수`;
   return "다음 거래일 시가 매수";
 }
 
-export const EXIT_RULE: Record<string, string> = { close_below_sma50: "종가가 50일선 아래로 내려오면 매도", close_below_low10: "종가가 10일 최저가 아래로 내려오면 매도" };
+export const EXIT_RULE: Record<string, string> = { close_below_sma50: "종가가 50일선 아래로 내려오면 매도", close_below_low10: "종가가 10일 최저가 아래로 내려오면 매도", close_above_prev_close: "종가가 전날보다 오르면 다음 날 시가에 매도" };
 
 export const DATA_SOURCE: Record<string, string> = { naver: "네이버 금융 일봉", sample: "견본 데이터", kiwoom: "키움증권" };
 
@@ -133,6 +135,7 @@ export const FILL_REASON: Record<string, string> = {
   entry_open: "시가 매수",
   entry_trigger: "돌파 매수",
   entry_vb: "변동성 돌파 매수",
+  entry_limit: "지정가 매수",
   stop: "손절",
   trail_stop: "추적 손절",
   target: "목표가 익절",

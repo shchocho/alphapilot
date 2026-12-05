@@ -211,6 +211,46 @@ def test_losing_holding_is_reviewed_and_committee_sell_becomes_an_intent():
     assert finalize_cycle(draft, {}, {CODE: (failed, None)}, portfolio, CFG).intents == []
 
 
+
+# ── 과매도 반등(국면과 따로 움직이는 기법) ─────────────────────────────────────
+
+REBOUND = ("canslim_daily", "oversold_rebound")
+
+
+def oversold_bars():
+    closes = np.concatenate([10_000 * 1.002 ** np.arange(296), 10_000 * 1.002**295 * np.array([0.95, 0.91, 0.87, 0.84])])
+    return make_bars(closes, spread=0.02)
+
+
+def test_a_closed_regime_still_buys_an_oversold_rebound_with_a_limit_order_and_no_vote():
+    falling = make_bars(np.concatenate([np.full(260, 3000.0), linear(3000.0, 2500.0, 40)]), spread=0.003)
+    market, regime, portfolio = cycle_inputs({CODE: oversold_bars(), "000002": leader_bars(scale=2.0)}, index=falling)
+    assert not regime.allow_new_buys
+    cfg = EngineConfig(enabled_techniques=REBOUND)
+    draft = draft_for(market, regime, portfolio, cfg)
+    assert [(c.info.code, c.primary.key) for c in draft.candidates] == [(CODE, "oversold_rebound")]
+    entries, holds = rules_decisions(draft)
+    assert (entries[CODE][0].action, entries[CODE][0].conviction) == ("BUY", "medium")
+    result = finalize_cycle(draft, entries, holds, portfolio, cfg)
+    buy = result.intents[0]
+    assert (buy.code, buy.entry_type, buy.technique, buy.exit_rule) == (CODE, "limit", "oversold_rebound", "close_above_prev_close")
+    assert buy.trigger is not None and buy.qty > 0
+
+
+def test_a_losing_rebound_position_is_not_sent_for_review_and_sells_on_the_first_up_close():
+    market, regime, portfolio = held_market(final_drop=0.03)
+    close = float(market.stocks[CODE].close[-1])
+    portfolio.positions[CODE] = Position(CODE, "보유종목", 10, close * 1.08, date(2026, 11, 10), "oversold_rebound", int(close * 0.8),
+                                         close * 0.2, exit_rule="close_above_prev_close", chain_id="chain-1")
+    draft = draft_for(market, regime, portfolio, EngineConfig(enabled_techniques=REBOUND))
+    assert not draft.holdings[0].needs_review  # −7% 손실이어도 좌석 점검으로 팔지 않는다
+    feat = market.stocks[CODE]
+    i = len(feat) - 1
+    assert exit_signals(portfolio.positions[CODE], feat, i) == []  # 오늘도 내렸다
+    up = next(k for k in range(i, 0, -1) if feat.close[k] > feat.close[k - 1])
+    assert exit_signals(portfolio.positions[CODE], feat, up) == ["종가가 전날보다 높게 마감함"]
+
+
 # ── 사전 필터 ─────────────────────────────────────────────────────────────────
 
 def sample_market(count: int = 24, bars: int = 520):

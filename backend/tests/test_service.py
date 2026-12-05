@@ -22,6 +22,7 @@ from app.engine.core import EngineConfig
 from app.engine.scheduler import MAINTENANCE_DONE_KEY, SCHEDULER_DONE_KEY, Scheduler
 from app.engine.service import CAUGHT_UP_KEY, EngineError, EngineService
 from app.engine.settings import EngineSettings
+from app.techniques.registry import REGIME_FREE
 from app.risk.breakers import DRAWDOWN_COOLOFF_DAYS
 from app.risk.limits import RiskLimits
 from app.store.db import (
@@ -98,6 +99,11 @@ def svc(prepared):
 def intents(service, **kw) -> list[IntentRow]:
     with service.sf() as s:
         return repo.intents_for(s, "sim", **kw)
+
+
+def ai_buys(service) -> list[IntentRow]:
+    """AI 판단을 거치는 매수 계획. 과매도 반등처럼 국면과 따로 움직이는 기법은 규칙으로 사므로 뺀다."""
+    return [r for r in intents(service) if r.side == "buy" and json.loads(r.body).get("technique") not in REGIME_FREE]
 
 
 def rows(service, table):
@@ -245,9 +251,9 @@ async def test_cannot_advance_past_the_latest_bar(svc, prepared):
 async def test_ai_mode_without_api_key_creates_no_buy_intent(svc):
     svc.update_settings({"decider": "ai", "automation_level": 3})
     await svc.advance(1)
-    assert [r for r in intents(svc) if r.side == "buy"] == []
+    assert ai_buys(svc) == []
     decisions = rows(svc, DecisionRow)
-    assert decisions and all(d.status == "review" for d in decisions if d.kind == "entry")
+    assert decisions and all(d.status == "review" for d in decisions if d.kind == "entry" and d.source == "ai")
     assert any("판단 보류" in r.summary for r in svc.ledger.rows(env="sim"))
 
 
@@ -271,14 +277,14 @@ async def test_ai_budget_exhausted_blocks_calls_and_buys(svc):
     svc.update_settings({"decider": "ai", "automation_level": 3, "ai_daily_budget_usd": 0})
     await svc.advance(1)
     assert fake.calls == 0
-    assert [r for r in intents(svc) if r.side == "buy"] == []
+    assert ai_buys(svc) == []
 
 
 async def test_ai_failure_blocks_buys(svc):
     svc._llm_factory = lambda st: FakeLlm(fail=LlmError("timeout", "시간 초과"))
     svc.update_settings({"decider": "ai", "automation_level": 3})
     await svc.advance(1)
-    assert [r for r in intents(svc) if r.side == "buy"] == []
+    assert ai_buys(svc) == []
     assert all(not u.ok for u in rows(svc, AiUsageRow))
 
 
@@ -292,7 +298,7 @@ async def test_hybrid_mode_asks_claude_at_a_branch_and_applies_its_answer(svc, m
     await svc.advance(1)
     flipped = [d for d in rows(svc, DecisionRow) if d.source == "ai"]
     assert fake.calls == len(flipped) >= 1 and len(rows(svc, AiUsageRow)) == fake.calls  # 분기마다 한 번만 묻는다
-    assert [r for r in intents(svc) if r.side == "buy"] == []  # 규칙은 매수였지만 AI 답을 반영해 보류
+    assert ai_buys(svc) == []  # 규칙은 매수였지만 AI 답을 반영해 보류
     assert all(d.action == "HOLD" and json.loads(d.body)["transcript"]["branch"]["adopted"] for d in flipped)
     assert any("AI 분기 판단 · 테스트 분기" in r.summary for r in svc.ledger.rows(env="sim"))
 
