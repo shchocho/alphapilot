@@ -217,7 +217,7 @@ class Intent:
     side: Side
     qty: int
     entry_type: EntryType = "open"
-    status: str = "approved"  # pending_approval | approved | rejected | expired | filled | skipped | notified
+    status: str = "approved"  # pending_approval | approved | rejected | expired | filled | skipped | notified | cancelled
     source: str = "committee"  # committee | protective | rule_exit | manual | liquidate
     technique: str = ""
     reason: str = ""
@@ -240,6 +240,14 @@ class Intent:
     checked_hours: list[int] = field(default_factory=list)  # 확인했지만 기준가 아래였던 정각(시)
     confirmed_at: str | None = None  # 기준가 위였던 시각(ISO, 분)
     fill_price: float | None = None  # 확인 15분 뒤 현재가. 장 마감 뒤 이 가격에 체결한다
+    # 키움 주문 실행기(app/engine/runner.py)가 적는다. 가상 계좌에서는 비어 있다
+    order_no: str | None = None  # 키움 주문번호
+    order_state: str | None = None  # sending(보내는 중) | live(접수됨) | unknown(접수 여부 확인 중) | done(끝남)
+    order_price: int | None = None  # 지정가(시장가는 None)
+    sent_at: str | None = None  # 주문을 보낸 시각(ISO)
+    filled_qty: int = 0  # 지금까지 체결 조회로 확인해 장부에 적은 수량
+    filled_amount: int = 0  # 그 금액(수량 × 체결가의 합)
+    exit_kind: str | None = None  # 보호 청산 사유: stop · trail_stop · target · next_open_exit · time_exit
 
 
 @dataclass(slots=True)

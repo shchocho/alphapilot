@@ -468,10 +468,12 @@ def create_app(
         if not config.has_kiwoom_keys(body.env):
             prefix = "KIWOOM_MOCK" if body.env == "mock" else "KIWOOM_LIVE"
             return {"ok": False, "message": f"키가 없습니다. 설정 화면에서 넣거나 서버 환경변수 {prefix}_APP_KEY, {prefix}_SECRET_KEY를 설정하세요"}
-        client = KiwoomClient(body.env, *config.kiwoom_keys(body.env))
+        # 시세·주문과 같은 클라이언트를 쓴다: 같은 키로 토큰을 따로 받으면 주문 실행기의 토큰이 폐기될 수 있다
+        broker_for = getattr(svc.provider, "broker_for", None)
+        broker = await broker_for(body.env) if broker_for else KiwoomBroker(KiwoomClient(body.env, *config.kiwoom_keys(body.env)))
         try:
-            token = await client.token()
-            account = await KiwoomBroker(client).account()
+            token = await broker.client.token()
+            account = await broker.account()
             auth.audit("broker_test_ok", {"env": body.env}, client_ip(request))
             return {"ok": True, "token_expires_at": token.expires_at.isoformat(timespec="seconds"), "cash": account.cash,
                     "total_equity": account.total_equity, "positions": len(account.positions)}
@@ -482,7 +484,8 @@ def create_app(
             log.warning("키움 연결 확인 실패(%s): %s", body.env, type(exc).__name__)  # 메시지에 키가 섞일 수 있어 종류만 남긴다
             return {"ok": False, "message": f"연결하지 못했습니다({type(exc).__name__})"}
         finally:
-            await client.aclose()
+            if not broker_for:
+                await broker.client.aclose()
 
     @api.post("/settings/sim-reset")
     def sim_reset(body: SimResetBody, request: Request) -> dict[str, Any]:

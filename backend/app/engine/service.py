@@ -1,8 +1,8 @@
 """엔진 서비스: 코어 로직에 DB·원장·AI·자동화 단계·정지 제어를 붙인다.
 
-1차 범위에서 실제로 주문을 실행하는 환경은 가상 계좌(sim)뿐이다. 키움 모의·실전 환경은
-연결 테스트(토큰 발급·잔고 조회)까지만 제공하고, 실제 주문 실행기는 키를 받은 뒤
-모의투자 도메인에서 검증하며 붙인다(그 전에는 mock·live로 전환할 수 없다).
+주문을 실행하는 환경은 가상 계좌(sim)와 키움 모의투자(mock)다. 가상 계좌는 장 마감 뒤 일봉으로 하루를
+재현하고(sim.execute_day), 모의투자는 키움 주문 실행기(app/engine/runner.py)가 장중에 실제 주문을 낸다.
+실전(live)은 모의투자에서 하루 이상 검증한 뒤에 연다(RUNNER_ENVS). 그 전에는 실전으로 전환할 수 없다.
 """
 
 from __future__ import annotations
@@ -12,18 +12,18 @@ import contextlib
 import logging
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.broker.base import Quote
+from app.broker.base import Broker, Quote
 from app.committee.deliberation import deliberate_entry, deliberate_holding
 from app.committee.escalation import entry_branch, holding_branch, second_opinion
 from app.committee.llm import AnthropicLlm, LlmClient, LlmError, LlmUsage, close_llm
 from app.config import Settings
 from app.core import clock
-from app.core.models import Decision, Intent
+from app.core.models import DayBar, Decision, Fill, Intent, Portfolio
 from app.data.kiwoom import KiwoomProvider
 from app.data.naver import NaverProvider
 from app.data.provider import INDEX_CODES, DailyBarProvider
@@ -42,13 +42,16 @@ from app.engine.core import (
     rules_entry,
 )
 from app.engine.settings import AUTOMATION_LABELS, ENV_LABELS, STATE_LABELS, EngineSettings, KVStore
-from app.engine.sim import breakout_levels, end_of_day, execute_day
+from app.engine.sim import DayResult, breakout_levels, end_of_day, execute_day
 from app.techniques.registry import REGIME_FREE
 from app.indicators.features import Market, build_market
 from app.journal.ledger import Ledger
 from app.regime.regime import RegimeState, compute_regime
 from app.risk.limits import RiskLimits
 from app.store.db import AccountRow, AiUsageRow, EquityRow, IntentRow
+
+if TYPE_CHECKING:
+    from app.engine.runner import BrokerRunner
 
 log = logging.getLogger(__name__)
 
@@ -66,10 +69,28 @@ PROTECTIVE_REASONS = frozenset({"stop", "trail_stop", "target", "next_open_exit"
 BREAKOUT_HOURS = range(10, 16)
 BREAKOUT_FILL_DELAY = timedelta(minutes=15)
 BREAKOUT_LAST_CHECK = time(15, 5)  # 이보다 늦으면 15분 뒤가 동시호가(15:20)를 넘으므로 그 정각 확인은 건너뛴다
+# 키움 주문 실행기를 켠 환경. 실전은 모의투자에서 주문·체결·취소를 검증한 뒤에 넣는다(docs/kiwoom-mock-runner.md)
+RUNNER_ENVS = frozenset({"mock"})
+ACTIVE_ORDER_STATES = ("sending", "live", "unknown")  # Intent.order_state 중 아직 끝나지 않은 주문
 
 
 class EngineError(RuntimeError):
     """사용자에게 그대로 보여줄 수 있는 엔진 오류."""
+
+
+def fill_event(fill: Fill, confirmed_at: str | None = None) -> Event:
+    """체결 한 건을 원장 한 줄로. 가상 계좌와 키움 주문 실행기가 같이 쓴다."""
+    if fill.side == "buy":
+        text = f"{FILL_SUMMARY.get(fill.reason, fill.reason)} · {fill.price:,}원"
+        if fill.reason in ("entry_trigger", "entry_vb"):
+            text += f" · {datetime.fromisoformat(confirmed_at):%H:%M} 정각 확인 15분 뒤" if confirmed_at else " · 장중 확인 기록이 없어 일봉으로 판정"
+        return Event("fill_buy", text, fill.code, fill.name, fill.chain_id, qty=fill.qty, amount=fill.amount,
+                     payload={"reason": fill.reason, "fee": fill.fee, "technique": fill.technique})
+    kind = "protective" if fill.reason in PROTECTIVE_REASONS else "fill_sell"
+    text = f"{FILL_SUMMARY.get(fill.reason, fill.reason)} · {fill.price:,}원 · 손익 {fill.pnl:+,}원 ({(fill.pnl_pct or 0) * 100:+.1f}%)"
+    return Event(kind, text, fill.code, fill.name, fill.chain_id, qty=fill.qty, amount=fill.amount,
+                 payload={"reason": fill.reason, "pnl": fill.pnl, "pnl_pct": fill.pnl_pct, "fee": fill.fee,
+                          "tax": fill.tax, "hold_days": fill.hold_days})
 
 
 class EventBus:
@@ -130,6 +151,7 @@ class EngineService:
         *,
         provider: DailyBarProvider | None = None,
         llm_factory: Callable[[EngineSettings], LlmClient] | None = None,
+        broker_factory: Callable[[str], Broker] | None = None,
     ) -> None:
         self.config = config
         self.sf = session_factory
@@ -144,7 +166,9 @@ class EngineService:
         self.regimes: list[RegimeState] = []
         self._prefilter: tuple[tuple, EntryPrefilter] | None = None
         self._llm_factory = llm_factory
+        self._broker_factory = broker_factory  # 테스트용. 없으면 시세 공급자의 키움 클라이언트를 같이 쓴다
         self._lock = asyncio.Lock()
+        self._runner_lock = asyncio.Lock()  # 주문 실행기 틱이 겹치지 않게
         self.busy: str = ""
         self.last_error: str = ""
         self.data_refreshed_at: str | None = None
@@ -258,20 +282,22 @@ class EngineService:
         return self.quotes
 
     def watch_breakouts(self) -> int:
-        """돌파형 매수의 정각 확인(가상 계좌). 현재가를 받을 때마다 부른다. 반환: 새로 확인하거나 체결가를 적은 건수.
+        """돌파형 매수의 정각 확인. 현재가를 받을 때마다 부른다. 반환: 새로 확인하거나 체결가를 적은 건수.
 
         - 10~15시 정각 뒤 처음 받은 현재가로 오늘 승인된 돌파 주문을 본다. 기준가 이상이고 추격 한도 안이면 확인 시각을,
-          아니면 확인한 정각(시)을 주문에 적는다.
-        - 확인 15분 뒤 받은 현재가를 체결가로 적는다. 체결 자체는 장 마감 뒤 sim.execute_day가 이 기록으로 한다.
-        - 한 번도 확인하지 못한 주문(서버가 장중에 꺼졌거나 현재가를 못 받음)은 일봉 규칙으로 체결한다.
+          아니면 확인한 정각(시)을 주문에 적는다. 손절가도 적는다(변동성 돌파는 그날 시가로 정해진다).
+        - 가상 계좌: 확인 15분 뒤 받은 현재가를 체결가로 적는다. 체결 자체는 장 마감 뒤 sim.execute_day가 이 기록으로 한다.
+          한 번도 확인하지 못한 주문(서버가 장중에 꺼졌거나 현재가를 못 받음)은 일봉 규칙으로 체결한다.
+        - 모의투자: 확인 15분 뒤 주문은 키움 주문 실행기(runner.py)가 낸다. 확인하지 못한 주문은 사지 않는다.
         """
         quotes, at = self.live_quotes(), self.quotes_at
-        if self.settings().env != "sim" or not quotes or at is None:
+        env = self.settings().env
+        if (env != "sim" and env not in RUNNER_ENVS) or not quotes or at is None:
             return 0
         on_the_hour = at.hour in BREAKOUT_HOURS and at.time() <= BREAKOUT_LAST_CHECK
         events: list[Event] = []
         with self.sf() as s, s.begin():
-            for row in repo.intents_for(s, "sim", trade_date=at.date(), statuses=("approved",)):
+            for row in repo.intents_for(s, env, trade_date=at.date(), statuses=("approved",)):
                 intent = repo.row_to_intent(row)
                 quote = quotes.get(intent.code)
                 if intent.side != "buy" or intent.entry_type not in ("trigger", "vb") or quote is None:
@@ -279,20 +305,20 @@ class EngineService:
                 if intent.confirmed_at is None:
                     if not on_the_hour or at.hour in intent.checked_hours:
                         continue
-                    trigger, _, chase = breakout_levels(intent, quote.open)
+                    trigger, stop, chase = breakout_levels(intent, quote.open)
                     if trigger <= 0 or quote.price < trigger or (chase is not None and quote.price > chase):
                         repo.update_intent_body(s, row, checked_hours=[*intent.checked_hours, at.hour])
                         continue
                     note = f"{at:%H:%M} 돌파 확인: 현재가 {quote.price:,}원 ≥ 기준가 {trigger:,}원. 15분 뒤 가격에 삽니다"
-                    repo.update_intent_body(s, row, confirmed_at=at.isoformat(timespec="minutes"), note=note)
-                elif intent.fill_price is None and at >= datetime.fromisoformat(intent.confirmed_at) + BREAKOUT_FILL_DELAY:
+                    repo.update_intent_body(s, row, confirmed_at=at.isoformat(timespec="minutes"), note=note, stop=stop)
+                elif env == "sim" and intent.fill_price is None and at >= datetime.fromisoformat(intent.confirmed_at) + BREAKOUT_FILL_DELAY:
                     note = f"{datetime.fromisoformat(intent.confirmed_at):%H:%M} 돌파 확인 → {at:%H:%M} 현재가 {quote.price:,}원. 장 마감 뒤 이 가격으로 체결합니다"
                     repo.update_intent_body(s, row, fill_price=float(quote.price), note=note)
                 else:
                     continue
                 events.append(Event("intent", note, intent.code, intent.name, intent.chain_id, qty=intent.qty))
         for event in events:
-            self.log_event("sim", event, day=at.date())
+            self.log_event(env, event, day=at.date())
         if events:
             self.bus.publish("status")
         return len(events)
@@ -392,7 +418,8 @@ class EngineService:
         with self.sf() as s, s.begin():
             rows = repo.intents_for(s, env, statuses=("pending_approval", "approved"))
             for row in rows:
-                if row.side == "sell" and repo.row_to_intent(row).source == "liquidate":
+                # 전량 매도와 보호 청산(손절·목표가, 키움 주문 실행기가 만든다)은 정지해도 그대로 낸다
+                if row.side == "sell" and repo.row_to_intent(row).source in ("liquidate", "protective"):
                     continue
                 row.status = "cancelled"
                 row.decided_at = clock.now_kst().isoformat(timespec="seconds")
@@ -403,8 +430,12 @@ class EngineService:
 
     # ── 환경 전환 ──────────────────────────────────────────────────────────
 
-    live_runner_available = False  # 키움 주문 실행기: 모의투자 도메인 검증 뒤에 켠다
     LIVE_CONFIRM_PHRASE = "실전 매매를 시작합니다"
+
+    @staticmethod
+    def runner_available(env: str) -> bool:
+        """키움 주문 실행기를 그 환경에서 쓸 수 있는지. 지금은 모의투자만 열려 있다."""
+        return env in RUNNER_ENVS
 
     def switch_env(self, target: str, confirm: str = "") -> EngineSettings:
         """환경 전환. 실전은 키·서버 잠금 해제·확인 문구가 모두 있어야 한다(재인증은 API 계층이 확인)."""
@@ -421,8 +452,11 @@ class EngineService:
                     raise EngineError("서버 환경변수 ALLOW_LIVE_TRADING=true가 없어 실전으로 전환할 수 없습니다")
                 if confirm.strip() != self.LIVE_CONFIRM_PHRASE:
                     raise EngineError("확인 문구가 일치하지 않습니다")
-            if not self.live_runner_available:
-                raise EngineError("키움 주문 실행기는 모의투자 도메인에서 검증한 뒤 켜집니다. 지금은 연결 테스트까지만 할 수 있습니다")
+            if not self.runner_available(target):
+                raise EngineError(f"{ENV_LABELS[target]} 주문 실행기는 아직 열려 있지 않습니다. 모의투자에서 주문·체결을 검증한 뒤에 엽니다")
+        if self._active_orders(st.env):
+            # 떠나면 실행기가 그 환경을 돌지 않아 체결을 놓친다
+            raise EngineError(f"{ENV_LABELS[st.env]}에 아직 끝나지 않은 주문이 있습니다. 엔진을 정지하고 1~2분 뒤 미체결이 취소되면 바꾸세요")
         previous = st.env
         st.env = target  # type: ignore[assignment]
         st.state = "stopped"
@@ -431,6 +465,89 @@ class EngineService:
         self.log_event(target, Event("engine", f"환경 전환: {ENV_LABELS[previous]} → {ENV_LABELS[target]} (엔진 정지, 자동화 '모두 승인' 이하로)"))
         self.bus.publish("status")
         return st
+
+    def _active_orders(self, env: str) -> int:
+        """오늘 키움에 나가 있거나 접수 여부를 확인 중인 주문 수."""
+        if env not in RUNNER_ENVS:
+            return 0
+        with self.sf() as s:
+            rows = repo.intents_for(s, env, trade_date=clock.now_kst().date())
+            return sum(1 for r in rows if repo.row_to_intent(r).order_state in ACTIVE_ORDER_STATES)
+
+    # ── 키움 주문 실행기 ───────────────────────────────────────────────────
+
+    async def broker_runner(self) -> BrokerRunner:
+        from app.engine.runner import BrokerRunner  # 실행기가 이 모듈을 가져다 쓰므로 여기서 불러온다
+
+        env = self.settings().env
+        if not self.runner_available(env):
+            raise EngineError(f"{ENV_LABELS[env]}에는 키움 주문 실행기가 없습니다")
+        if self._broker_factory is not None:
+            return BrokerRunner(self, self._broker_factory(env))
+        broker_for = getattr(self.provider, "broker_for", None)
+        if broker_for is None:
+            raise EngineError("키움 시세 공급자를 쓰지 않는 설정이라 주문을 낼 수 없습니다")
+        return BrokerRunner(self, await broker_for(env))
+
+    async def broker_tick(self, now: datetime) -> DayResult | None:
+        """장중에 스케줄러가 틱(1분)마다 부른다. 키움 환경이 아니면 아무것도 하지 않는다."""
+        if not self.runner_available(self.settings().env):
+            return None
+        runner = await self.broker_runner()
+        async with self._runner_lock:
+            return await runner.tick(now)
+
+    async def close_broker_day(self, day: date) -> dict[str, Any]:
+        """키움 환경의 장 마감 처리. 일봉을 갱신한 뒤 스케줄러가 부른다.
+
+        늦게 온 체결 반영과 남은 주문 정리 → 장 마감 처리(추적 손절·보유 일수·자산 기록) → 증권사 잔고와 대사 → 장후 심의.
+        증권사를 부르는 단계가 실패해도 장부 처리와 장후 심의는 한다(다음 날 주문 계획이 빠지지 않게).
+        """
+        if self.market is None or (t := self.market.cal_index(day)) is None:
+            raise EngineError(f"{day} 일봉이 없어 장 마감 처리를 할 수 없습니다")
+        st = self.settings()
+        env = st.env
+        with self.sf() as s, s.begin():
+            if repo.get_account(s, env, st.sim_initial_cash).sim_day == day.isoformat():
+                return {"day": day.isoformat(), "fills": 0, "halted": False}
+        runner = await self.broker_runner()
+        async with self._runner_lock:
+            try:
+                result = await runner.tick(datetime.combine(day, time(15, 40), tzinfo=clock.KST), closing=True)
+            except Exception as exc:  # noqa: BLE001 - 장부 처리와 장후 심의는 계속한다
+                result = DayResult()
+                self.log_event(env, Event("error", f"장 마감 뒤 체결 조회 실패({type(exc).__name__}: {exc}). 늦게 온 체결이 빠졌을 수 있으니 증권사 잔고와 대조하세요"), day=day)
+        events: list[Event] = []
+        with self.sf() as s, s.begin():
+            portfolio = repo.load_portfolio(s, env, st.sim_initial_cash)
+            account = repo.get_account(s, env, st.sim_initial_cash)
+            for code, before, after in end_of_day(day, portfolio, self._bars_on(day, set(portfolio.positions))):
+                pos = portfolio.positions[code]
+                events.append(Event("stop_raise", f"추적 손절 상향 {before:,}원 → {after:,}원", code, pos.name, pos.chain_id))
+            equity = self._record_close(s, env, day, t, portfolio, account, float(account.initial_cash))
+        for event in events:
+            self.log_event(env, event, day=day)
+
+        try:
+            problems = await runner.reconcile()
+        except Exception as exc:  # noqa: BLE001 - 대사를 못 하면 불일치로 보고 안전한 쪽으로 간다
+            problems = [f"증권사 잔고를 읽지 못했습니다({type(exc).__name__})"]
+        st = self.settings()
+        if problems:
+            st.resume_check_required = True
+            self.kv.save_settings(st)
+            self.log_event(env, Event("error", "증권사 잔고와 장부가 다릅니다: " + " · ".join(problems)
+                                      + ". 확인하기 전까지 모든 주문을 승인 대기로 돌립니다", payload={"problems": problems}), day=day)
+
+        halted = False
+        summary: dict[str, Any] = {}
+        if st.state == "stopped":
+            self.log_event(env, Event("cycle", "엔진이 정지 상태라 장후 심의를 건너뜁니다(보호 청산만 처리)"), day=day)
+        else:
+            summary, halted = await self._after_close(day, t, st, self.engine_config(st))
+        self.bus.publish("status")
+        return {"day": day.isoformat(), "fills": len(result.fills), "equity": round(equity), "halted": halted,
+                "mismatches": problems, **summary}
 
     # ── 승인 ───────────────────────────────────────────────────────────────
 
@@ -561,12 +678,7 @@ class EngineService:
                     row.status = "cancelled"
                     events.append((Event("expire", f"엔진이 {STATE_LABELS[st.state]} 상태라 매수하지 않음", row.code, row.name, row.chain_id, qty=row.qty), None))
             intents = [repo.row_to_intent(r) for r in rows if r.status == "approved"]
-            bars = {}
-            for code in set(portfolio.positions) | {it.code for it in intents}:
-                feat = market.stocks.get(code)
-                i = feat.index_of(day) if feat is not None else None
-                if feat is not None and i is not None:
-                    bars[code] = feat.bar(i)
+            bars = self._bars_on(day, set(portfolio.positions) | {it.code for it in intents})
             cash = portfolio.cash
             if not first:
                 confirmed = {it.id: it.confirmed_at for it in intents if it.confirmed_at}
@@ -574,21 +686,8 @@ class EngineService:
                 for fill in day_result.fills:
                     repo.save_fill(s, env, fill)
                     fills_count += 1
-                    if fill.side == "buy":
-                        cash -= fill.amount + fill.fee
-                        text = f"{FILL_SUMMARY.get(fill.reason, fill.reason)} · {fill.price:,}원"
-                        if fill.reason in ("entry_trigger", "entry_vb"):
-                            when = confirmed.get(fill.intent_id or "")
-                            text += f" · {datetime.fromisoformat(when):%H:%M} 정각 확인 15분 뒤" if when else " · 장중 확인 기록이 없어 일봉으로 판정"
-                        events.append((Event("fill_buy", text, fill.code, fill.name, fill.chain_id, qty=fill.qty, amount=fill.amount,
-                                             payload={"reason": fill.reason, "fee": fill.fee, "technique": fill.technique}), cash))
-                    else:
-                        cash += fill.amount - fill.fee - fill.tax
-                        kind = "protective" if fill.reason in PROTECTIVE_REASONS else "fill_sell"
-                        text = f"{FILL_SUMMARY.get(fill.reason, fill.reason)} · {fill.price:,}원 · 손익 {fill.pnl:+,}원 ({(fill.pnl_pct or 0) * 100:+.1f}%)"
-                        events.append((Event(kind, text, fill.code, fill.name, fill.chain_id, qty=fill.qty, amount=fill.amount,
-                                             payload={"reason": fill.reason, "pnl": fill.pnl, "pnl_pct": fill.pnl_pct, "fee": fill.fee,
-                                                      "tax": fill.tax, "hold_days": fill.hold_days}), cash))
+                    cash += -(fill.amount + fill.fee) if fill.side == "buy" else fill.amount - fill.fee - fill.tax
+                    events.append((fill_event(fill, confirmed_at=confirmed.get(fill.intent_id or "")), cash))
                 for intent, why in day_result.skipped:
                     events.append((Event("skip", f"체결되지 않음: {why}", intent.code, intent.name, intent.chain_id, qty=intent.qty), None))
                 for intent in intents:
@@ -596,17 +695,7 @@ class EngineService:
                 for code, before, after in end_of_day(day, portfolio, bars):
                     pos = portfolio.positions[code]
                     events.append((Event("stop_raise", f"추적 손절 상향 {before:,}원 → {after:,}원", code, pos.name, pos.chain_id), None))
-            prices = market.prices_on(day)
-            equity = portfolio.equity(prices)
-            portfolio.peak_equity = max(portfolio.peak_equity, equity)
-            repo.save_portfolio(s, env, portfolio, st.sim_initial_cash)
-            first_row = s.execute(select(EquityRow.d).where(EquityRow.env == env).order_by(EquityRow.d).limit(1)).scalar_one_or_none()
-            base_day = date.fromisoformat(first_row) if first_row else day
-            kospi = market.indexes["KOSPI"]
-            base_t = market.cal_index(base_day) or t
-            benchmark = st.sim_initial_cash * float(kospi.close[t]) / float(kospi.close[base_t])
-            repo.save_equity(s, env, day, equity, portfolio.cash, portfolio.exposure(prices), benchmark)
-            account.sim_day = day.isoformat()
+            equity = self._record_close(s, env, day, t, portfolio, account, float(st.sim_initial_cash))
         for event, cash_after in events:
             self.log_event(env, event, day=day, cash_after=cash_after)
 
@@ -619,6 +708,34 @@ class EngineService:
             cycle_summary, halted = await self._after_close(day, t, st, cfg)
         self.bus.publish("status")
         return {"day": day.isoformat(), "fills": fills_count, "equity": round(equity), "halted": halted, **cycle_summary}
+
+    def _bars_on(self, day: date, codes: set[str]) -> dict[str, DayBar]:
+        """그날 일봉. 봉이 없는 종목(거래 정지 등)은 빠진다."""
+        assert self.market is not None
+        bars = {}
+        for code in codes:
+            feat = self.market.stocks.get(code)
+            i = feat.index_of(day) if feat is not None else None
+            if feat is not None and i is not None:
+                bars[code] = feat.bar(i)
+        return bars
+
+    def _record_close(self, s: Session, env: str, day: date, t: int, portfolio: Portfolio, account: AccountRow, base_cash: float) -> float:
+        """장 마감 기록: 보유·현금 저장, 그날 자산과 코스피 비교값, 처리한 거래일. 반환: 그날 자산."""
+        assert self.market is not None
+        market = self.market
+        prices = market.prices_on(day)
+        equity = portfolio.equity(prices)
+        portfolio.peak_equity = max(portfolio.peak_equity, equity)
+        repo.save_portfolio(s, env, portfolio, int(account.initial_cash))
+        first_row = s.execute(select(EquityRow.d).where(EquityRow.env == env).order_by(EquityRow.d).limit(1)).scalar_one_or_none()
+        base_day = date.fromisoformat(first_row) if first_row else day
+        kospi = market.indexes["KOSPI"]
+        base_t = market.cal_index(base_day) or t
+        benchmark = base_cash * float(kospi.close[t]) / float(kospi.close[base_t])
+        repo.save_equity(s, env, day, equity, portfolio.cash, portfolio.exposure(prices), benchmark)
+        account.sim_day = day.isoformat()
+        return equity
 
     async def _after_close(self, day: date, t: int, st: EngineSettings, cfg: EngineConfig) -> tuple[dict[str, Any], bool]:
         assert self.market is not None

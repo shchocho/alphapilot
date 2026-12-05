@@ -1,0 +1,411 @@
+"""키움 주문 실행기(모의투자): 승인된 주문 계획을 장중에 실제 주문으로 내고, 체결을 받아 원장과 보유에 적는다.
+
+가상 계좌(sim.execute_day)가 장 마감 뒤 일봉으로 하루를 재현하는 일을, 같은 주문 계획(Intent)과 같은 규칙으로 장중에 한다.
+스케줄러가 장중(09:00~15:30) 1분마다 tick을, 장 마감 뒤 일봉을 갱신하고 tick(closing=True)을 부른다
+(EngineService.broker_tick · close_broker_day).
+
+| 계획 | 주문 | 언제 |
+|---|---|---|
+| 매도(위원회·청산 규칙·전량 매도), 다음 날 시가 청산 | 시장가 | 09:00 뒤 첫 틱 |
+| 시가 매수 | 지정가 = 추격 한도(없으면 예상가 +5%) | 09:00 뒤 첫 틱 |
+| 지정가 매수(과매도 반등) | 지정가 = 계획 가격 | 09:00 뒤 첫 틱 |
+| 돌파 매수 | 지정가 = 현재가 +1%(곧바로 체결되는 값) | 10~15시 정각 확인 15분 뒤(확인은 EngineService.watch_breakouts) |
+| 보호 청산(손절·추적 손절·목표가) | 시장가 | 현재가(5분마다 받는다)가 손절가 이하이거나 목표가 이상인 틱 |
+
+- 매수는 시장가로 내지 않는다. 증권사는 시장가 매수에 상한가 기준 금액을 묶어 작은 계좌에서 거절되기 쉽고, 값의 상한도 없다.
+- 미체결은 승인 기한(15:20)에 취소한다. 정지로 취소된 계획의 미체결은 다음 틱에 취소한다.
+- 체결은 틱마다 체결 조회(ka10076)로 받는다. 주문번호별 누적 수량·금액과 이미 적은 몫을 비교해 새 몫만
+  sim.book_buy·book_sell로 적는다(가상 계좌와 같은 장부 함수).
+- 주문은 다시 보내지 않는다(SPEC §3.4). 보내기 전에 'sending'을 먼저 적는다. 응답이 애매하거나(시간 초과·유량 초과)
+  보내는 중에 서버가 꺼졌으면 다음 틱에 미체결·체결 조회로 같은 종목·방향의 주문을 찾고, UNKNOWN_GRACE가 지나도
+  없으면 접수되지 않은 것으로 적는다.
+- 수수료·세금은 가상 계좌와 같은 비용 모델로 계산한다. 증권사 금액과 몇 원씩 다를 수 있어 장 마감 뒤 reconcile로 대조한다.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, time, timedelta
+
+from app.broker.base import Broker, BrokerFill, OrderRequest, Quote
+from app.core import clock
+from app.core.market_rules import CostModel, round_down_tick, round_up_tick
+from app.core.models import Fill, Intent, Portfolio, Position
+from app.engine import repo
+from app.engine.core import Event
+from app.engine.service import (
+    ACTIVE_ORDER_STATES,
+    BREAKOUT_FILL_DELAY,
+    FILL_SUMMARY,
+    EngineService,
+    fill_event,
+)
+from app.engine.settings import ENV_LABELS, STATE_LABELS, EngineSettings
+from app.engine.sim import GAP_GUARD, DayResult, book_buy, book_sell
+from app.risk.exits import stop_reason
+from app.store.db import IntentRow
+
+DEADLINE = time(15, 20)  # 승인 기한. 미체결을 취소하고 내지 못한 계획을 끝낸다
+BREAKOUT_BUFFER = 0.01  # 돌파 매수 지정가: 현재가보다 이만큼 높게(곧바로 체결되면서 값의 상한은 둔다)
+UNKNOWN_GRACE = timedelta(minutes=2)  # 접수 여부를 모르는 주문을 '접수 안 됨'으로 볼 때까지 기다리는 시간
+CASH_TOLERANCE = 1_000  # 대사: 장부 현금이 주문가능금액보다 이만큼 넘게 많으면 문제로 본다(수수료 끝수 차이)
+LINKED_KEY = "broker_account_linked:{env}"
+ENTRY_REASON = {"open": "entry_open", "limit": "entry_limit", "trigger": "entry_trigger", "vb": "entry_vb"}
+
+
+def _no(order_no: str | None) -> str:
+    """주문번호 비교용: 앞자리 0을 뗀다(7자리가 아닌 번호가 올 수 있다, 연구 자료 03 §19-10)."""
+    return (order_no or "").strip().lstrip("0")
+
+
+def fill_totals(fills: list[BrokerFill]) -> dict[str, tuple[int, int]]:
+    """주문번호별 (누적 체결 수량, 누적 체결 금액). 체결 조회가 체결마다 한 줄이든 주문마다 한 줄이든 같게 나온다."""
+    out: dict[str, tuple[int, int]] = {}
+    for f in fills:
+        qty, amount = out.get(_no(f.order_id), (0, 0))
+        out[_no(f.order_id)] = (qty + f.qty, amount + f.qty * f.price)
+    return out
+
+
+def _sell_reason(intent: Intent) -> str:
+    if intent.source == "protective":
+        return intent.exit_kind or "stop"
+    return intent.source if intent.source in ("rule_exit", "liquidate", "manual") else "committee_sell"
+
+
+def _protective_kind(pos: Position, day: date, quote: Quote | None) -> str | None:
+    """지금 팔아야 하는 보호 청산 사유. 시가 청산 예약은 현재가 없이도 낸다."""
+    if pos.exit_on_next_open and pos.opened_on < day:
+        return "time_exit" if (pos.max_hold_days is not None and pos.days_held >= pos.max_hold_days) else "next_open_exit"
+    if quote is None:
+        return None
+    if quote.price <= pos.stop:
+        return stop_reason(pos)
+    if pos.target is not None and quote.price >= pos.target:
+        return "target"
+    return None
+
+
+def _buy_price(it: Intent, quotes: dict[str, Quote], quotes_at: datetime | None) -> tuple[int | None, str]:
+    """매수 지정가. (None, "")은 아직 낼 때가 아님, (None, 사유)는 사지 않음."""
+    quote = quotes.get(it.code)
+    if it.entry_type == "open":
+        limit = it.chase_limit if it.chase_limit is not None else it.est_price * (1 + GAP_GUARD)
+        if quote is not None and quote.open > limit:  # 가상 계좌와 같은 거름: 시가가 추격 한도 위면 사지 않는다
+            return None, f"시가 {quote.open:,}원이 추격 한도 {limit:,.0f}원을 넘었습니다"
+        if quote is not None and quote.price <= (it.stop or 0):
+            return None, f"현재가 {quote.price:,}원이 손절가 {it.stop:,}원 이하입니다"
+        return (round_down_tick(limit), "") if limit > 0 else (None, "추격 한도가 없습니다")
+    if it.entry_type == "limit":
+        return (round_down_tick(it.trigger), "") if it.trigger else (None, "지정가가 없습니다")
+    # 돌파형: 정각 확인 15분 뒤에 받은 현재가로 산다
+    if it.confirmed_at is None or quotes_at is None or quotes_at < datetime.fromisoformat(it.confirmed_at) + BREAKOUT_FILL_DELAY:
+        return None, ""
+    if quote is None:
+        return None, ""
+    if quote.price <= (it.stop or 0):
+        return None, f"확인 15분 뒤 현재가 {quote.price:,}원이 손절가 {it.stop or 0:,}원 이하입니다"
+    return round_up_tick(quote.price * (1 + BREAKOUT_BUFFER)), ""
+
+
+def _unsent_reason(it: Intent) -> str:
+    if it.side == "buy" and it.entry_type in ("trigger", "vb"):
+        if it.confirmed_at is None:
+            hours = "·".join(str(h) for h in sorted(it.checked_hours))
+            return f"정각 확인({hours}시)에서 기준가 위인 적이 없었습니다" if hours else "정각 확인을 하지 못했습니다(장중 현재가를 받지 못함)"
+        return "확인 15분 뒤 현재가를 받지 못했습니다"
+    return "장중에 주문을 내지 못했습니다(서버가 꺼져 있었거나 증권사 연결이 끊김)"
+
+
+def _event(it: Intent | IntentRow, kind: str, text: str) -> Event:
+    return Event(kind, text, it.code, it.name, it.chain_id, qty=it.qty)
+
+
+class BrokerRunner:
+    """한 환경(지금은 모의투자)의 키움 주문 실행기. 상태는 모두 DB(주문 계획 본문)에 두고 메모리에는 두지 않는다."""
+
+    def __init__(self, svc: EngineService, broker: Broker) -> None:
+        self.svc = svc
+        self.broker = broker
+
+    async def tick(self, now: datetime, *, closing: bool = False) -> DayResult:
+        """한 차례 돈다. closing이면 주문은 내지 않고, 늦은 체결만 받은 뒤 그날 계획과 주문을 모두 끝낸다."""
+        st = self.svc.settings()
+        result = DayResult()
+        await self._link_account(st)
+        try:
+            await self._book_fills(st, now, result)
+            await self._resolve_unknown(st, now)
+            if not closing:
+                await self._cancel_due(st, now, result)
+                if clock.session_phase(now, self.svc.holidays(st)) == "regular":
+                    await self._send(st, now, result)
+        finally:
+            if closing or now.time() >= DEADLINE:
+                self._expire(st, now, result, closing=closing)
+        if result.fills or result.skipped:
+            self.svc.bus.publish("status")
+        return result
+
+    # ── 계좌 ───────────────────────────────────────────────────────────────
+
+    async def _link_account(self, st: EngineSettings) -> None:
+        """처음 한 번: 증권사 주문가능금액으로 이 환경의 장부를 연다. 시작 자금(설정)보다 많으면 시작 자금만큼만 쓴다."""
+        key = LINKED_KEY.format(env=st.env)
+        if self.svc.kv.get(key):
+            return
+        snap = await self.broker.account()
+        cash = min(snap.cash, st.sim_initial_cash)
+        with self.svc.sf() as s, s.begin():
+            repo.reset_env(s, st.env, cash)
+        self.svc.kv.set(key, clock.now_kst().isoformat(timespec="seconds"))
+        outside = f" 앱 밖에서 산 {len(snap.positions)}종목은 건드리지 않습니다." if snap.positions else ""
+        self.svc.log_event(st.env, Event("broker", f"{ENV_LABELS[st.env]} 계좌 연결: 주문가능금액 {snap.cash:,}원 중 {cash:,}원으로 운용합니다"
+                                                   f"(설정의 시작 자금이 상한).{outside}", payload={"broker_cash": snap.cash, "cash": cash}))
+
+    async def reconcile(self) -> list[str]:
+        """장부와 증권사 잔고 대조. 증권사 보유가 장부보다 적거나 장부 현금이 주문가능금액보다 많으면 그 내용을 돌려준다.
+
+        증권사 보유가 더 많은 것은 문제로 보지 않는다(앱 밖에서 산 종목일 수 있다).
+        """
+        st = self.svc.settings()
+        snap = await self.broker.account()
+        held: dict[str, int] = {}
+        for p in snap.positions:
+            held[p.code] = held.get(p.code, 0) + p.qty
+        with self.svc.sf() as s:
+            portfolio = repo.load_portfolio(s, st.env, st.sim_initial_cash)
+        problems = [f"{pos.name} 장부 {pos.qty}주 · 증권사 {held.get(code, 0)}주"
+                    for code, pos in portfolio.positions.items() if held.get(code, 0) < pos.qty]
+        if portfolio.cash > snap.cash + CASH_TOLERANCE:
+            problems.append(f"현금 장부 {portfolio.cash:,}원 · 주문가능금액 {snap.cash:,}원")
+        return problems
+
+    # ── 체결 ───────────────────────────────────────────────────────────────
+
+    async def _book_fills(self, st: EngineSettings, now: datetime, result: DayResult) -> None:
+        svc, env, day = self.svc, st.env, now.date()
+        with svc.sf() as s:
+            if not any(repo.row_to_intent(r).order_no for r in repo.intents_for(s, env, trade_date=day)):
+                return
+        totals = fill_totals(await self.broker.fills_today())
+        costs = st.cost_model()
+        events: list[tuple[Event, int | None]] = []
+        with svc.sf() as s, s.begin():
+            account = repo.get_account(s, env, st.sim_initial_cash)
+            portfolio = repo.load_portfolio(s, env, st.sim_initial_cash)
+            for row in repo.intents_for(s, env, trade_date=day):
+                it = repo.row_to_intent(row)
+                qty, amount = totals.get(_no(it.order_no), (0, 0)) if it.order_no else (0, 0)
+                new_qty = qty - it.filled_qty
+                if new_qty <= 0:
+                    continue
+                fill = self._book(portfolio, it, new_qty, round((amount - it.filled_amount) / new_qty), day, costs)
+                if fill is None:
+                    events.append((_event(it, "error", f"보유에 없는 종목의 매도 체결 {new_qty}주를 받았습니다. 증권사 잔고를 확인하세요"), None))
+                else:
+                    repo.save_fill(s, env, fill, broker_order_id=it.order_no)
+                    result.fills.append(fill)
+                    events.append((fill_event(fill, it.confirmed_at), portfolio.cash))
+                changes: dict[str, object] = {"filled_qty": qty, "filled_amount": amount}
+                if qty >= row.qty or it.order_state == "done":
+                    row.status = "filled"
+                    changes["order_state"] = "done"
+                repo.update_intent_body(s, row, **changes)
+            repo.save_portfolio(s, env, portfolio, int(account.initial_cash))
+        for event, cash in events:
+            svc.log_event(env, event, day=day, cash_after=cash)
+
+    @staticmethod
+    def _book(portfolio: Portfolio, it: Intent, qty: int, price: int, day: date, costs: CostModel) -> Fill | None:
+        if it.side == "buy":
+            return book_buy(portfolio, it, qty, price, day, ENTRY_REASON.get(it.entry_type, "entry_open"), costs, it.stop or 0)
+        pos = portfolio.positions.get(it.code)
+        if pos is None:
+            return None
+        return book_sell(portfolio, pos, min(qty, pos.qty), price, day, _sell_reason(it), costs, it.id)
+
+    # ── 애매한 주문·취소 ────────────────────────────────────────────────────
+
+    async def _resolve_unknown(self, st: EngineSettings, now: datetime) -> None:
+        """접수 여부를 모르는 주문을 미체결·체결 조회에서 찾는다. 다시 보내지는 않는다."""
+        svc, env = self.svc, st.env
+        with svc.sf() as s:
+            intents = [repo.row_to_intent(r) for r in repo.intents_for(s, env, trade_date=now.date())]
+        # 'sending'이 남아 있으면 보내는 중에 서버가 꺼졌던 것이다(틱은 겹치지 않는다)
+        waiting = [it for it in intents if it.order_state in ("sending", "unknown")]
+        if not waiting:
+            return
+        seen = [(o.order_id, o.code, o.side) for o in await self.broker.open_orders()]
+        seen += [(f.order_id, f.code, f.side) for f in await self.broker.fills_today()]
+        known = {_no(it.order_no) for it in intents if it.order_no}
+        events: list[Event] = []
+        with svc.sf() as s, s.begin():
+            for it in waiting:
+                row = s.get(IntentRow, it.id)
+                assert row is not None
+                match = next((no for no, code, side in seen if code == it.code and side == it.side and _no(no) not in known), None)
+                if match:
+                    known.add(_no(match))
+                    repo.update_intent_body(s, row, order_state="live", order_no=match)
+                    events.append(_event(it, "broker", f"응답을 못 받은 주문을 조회로 찾았습니다 · 주문번호 {match}"))
+                elif it.sent_at is None or now - datetime.fromisoformat(it.sent_at) >= UNKNOWN_GRACE:
+                    row.status = "skipped"
+                    note = "주문 접수를 확인하지 못했습니다. 같은 주문을 다시 보내지 않습니다"
+                    repo.update_intent_body(s, row, order_state="done", note=note)
+                    events.append(_event(it, "error", note))
+        for event in events:
+            svc.log_event(env, event, day=now.date())
+
+    async def _cancel_due(self, st: EngineSettings, now: datetime, result: DayResult) -> None:
+        """기한(15:20)이 지났거나 정지로 계획이 취소된 주문의 미체결을 취소한다. 수량은 잔량을 적어 보낸다."""
+        svc, env = self.svc, st.env
+        late = now.time() >= DEADLINE
+        with svc.sf() as s:
+            due = [it for r in repo.intents_for(s, env, trade_date=now.date())
+                   if (it := repo.row_to_intent(r)).order_state == "live" and (late or it.status == "cancelled")]
+        if not due:
+            return
+        open_orders = {_no(o.order_id): o for o in await self.broker.open_orders()}
+        for it in due:
+            why = "기한(15:20)이 지나" if late else "엔진 정지로"
+            order = open_orders.get(_no(it.order_no))
+            if order is not None and order.remaining_qty > 0:
+                res = await self.broker.cancel_order(order)
+                if not res.ok:
+                    svc.log_event(env, _event(it, "error", f"미체결 취소 실패: {res.message}. 다음 틱에 다시 합니다"), day=now.date())
+                    continue
+                svc.log_event(env, _event(it, "broker", f"미체결 {order.remaining_qty}주 취소 · {why} · 주문번호 {it.order_no}"), day=now.date())
+            self._finish(env, it, f"{why} 취소", result)
+
+    def _finish(self, env: str, it: Intent, why: str, result: DayResult) -> None:
+        """주문을 끝낸다. 일부라도 체결됐으면 체결, 아니면 미체결(정지로 취소된 계획은 취소 그대로)."""
+        with self.svc.sf() as s, s.begin():
+            row = s.get(IntentRow, it.id)
+            assert row is not None
+            fresh = repo.row_to_intent(row)  # 그사이 체결이 적혔을 수 있다
+            if fresh.filled_qty > 0:
+                row.status = "filled"
+                note = f"{fresh.filled_qty}/{row.qty}주 체결, 나머지는 {why}" if fresh.filled_qty < row.qty else fresh.note
+            else:
+                row.status = "cancelled" if row.status == "cancelled" else "skipped"
+                note = f"체결되지 않음: {why}"
+                result.skipped.append((fresh, note))
+            repo.update_intent_body(s, row, order_state="done", note=note)
+
+    def _expire(self, st: EngineSettings, now: datetime, result: DayResult, *, closing: bool) -> None:
+        """기한 뒤: 승인되지 않은 계획은 만료, 내지 못한 계획은 미체결로 끝낸다. closing이면 남은 주문도 끝낸다(거래소가 지웠다)."""
+        svc, env, day = self.svc, st.env, now.date()
+        events: list[Event] = []
+        finishing: list[Intent] = []
+        with svc.sf() as s, s.begin():
+            for row in repo.intents_for(s, env, trade_date=day):
+                it = repo.row_to_intent(row)
+                if row.status == "pending_approval":
+                    row.status = "expired"
+                    events.append(_event(row, "expire", f"승인하지 않아 만료: {'매수' if row.side == 'buy' else '매도'} {row.qty}주"))
+                elif row.status == "approved" and it.order_state is None:
+                    why = _unsent_reason(it)
+                    row.status = "skipped"
+                    repo.update_intent_body(s, row, note=why)
+                    result.skipped.append((it, why))
+                    events.append(_event(row, "skip", f"체결되지 않음: {why}"))
+                elif closing and it.order_state in ACTIVE_ORDER_STATES:
+                    finishing.append(it)
+        for event in events:
+            svc.log_event(env, event, day=day)
+        for it in finishing:
+            self._finish(env, it, "장이 끝나 거래소가 미체결을 지웠습니다", result)
+
+    # ── 주문 ───────────────────────────────────────────────────────────────
+
+    async def _send(self, st: EngineSettings, now: datetime, result: DayResult) -> None:
+        """낼 때가 된 주문을 낸다: 시가 주문(매도·시가 매수·지정가 매수), 돌파 확인 15분 뒤 매수, 보호 청산."""
+        svc, env, day = self.svc, st.env, now.date()
+        costs = st.cost_model()
+        quotes, quotes_at = svc.live_quotes(), svc.quotes_at
+        orders: list[tuple[str, OrderRequest, str]] = []  # (계획 id, 주문, 원장에 적을 설명)
+        events: list[Event] = []
+        with svc.sf() as s, s.begin():
+            portfolio = repo.load_portfolio(s, env, st.sim_initial_cash)
+            rows = repo.intents_for(s, env, trade_date=day)
+            intents = {r.id: repo.row_to_intent(r) for r in rows}
+            # 이미 나간 매수 주문의 남은 몫만큼 현금을 묶어 둔다
+            cash = portfolio.cash - sum((it.qty - it.filled_qty) * (it.order_price or 0) * (1 + costs.commission_rate)
+                                        for it in intents.values() if it.side == "buy" and it.order_state in ACTIVE_ORDER_STATES)
+            selling = {it.code for it in intents.values()
+                       if it.side == "sell" and (it.status in ("approved", "filled") or it.order_state in ACTIVE_ORDER_STATES)}
+
+            def drop(row: IntentRow, it: Intent, why: str, status: str = "skipped") -> None:
+                row.status = status
+                repo.update_intent_body(s, row, note=why)
+                result.skipped.append((it, why))
+                events.append(_event(row, "skip" if status == "skipped" else "expire", f"체결되지 않음: {why}" if status == "skipped" else why))
+
+            for row in rows:
+                it = intents[row.id]
+                if row.status != "approved" or it.order_state is not None:
+                    continue
+                if it.side == "sell":
+                    pos = portfolio.positions.get(it.code)
+                    if pos is None:
+                        drop(row, it, "이미 보유하고 있지 않습니다")
+                    else:
+                        orders.append((row.id, OrderRequest(it.code, "sell", pos.qty), f"시장가 매도 {pos.qty}주"))
+                    continue
+                if st.state != "running":
+                    drop(row, it, f"엔진이 {STATE_LABELS[st.state]} 상태라 매수하지 않음", status="cancelled")
+                    continue
+                if it.code in portfolio.positions:
+                    drop(row, it, "이미 보유 중입니다")
+                    continue
+                price, why = _buy_price(it, quotes, quotes_at)
+                if price is None:
+                    if why:
+                        drop(row, it, why)
+                    continue
+                qty = min(it.qty, int(cash // (price * (1 + costs.commission_rate))))
+                if qty < 1:
+                    drop(row, it, "현금이 모자랍니다")
+                    continue
+                cash -= qty * price * (1 + costs.commission_rate)
+                orders.append((row.id, OrderRequest(it.code, "buy", qty, "limit", price), f"지정가 매수 {qty}주 · {price:,}원"))
+
+            for code, pos in portfolio.positions.items():
+                if code in selling or any(req.code == code and req.side == "sell" for _, req, _ in orders):
+                    continue
+                kind = _protective_kind(pos, day, quotes.get(code))
+                intent_id = f"{day:%y%m%d}-{code}-p"
+                if kind is None or s.get(IntentRow, intent_id) is not None:  # 보호 청산은 하루 한 번만 낸다(거부되면 원장의 오류를 보고 사람이 판단)
+                    continue
+                repo.upsert_intent(s, env, Intent(
+                    id=intent_id, chain_id=pos.chain_id or f"{day:%y%m%d}-{code}", created_on=day, trade_date=day, code=code,
+                    name=pos.name, side="sell", qty=pos.qty, status="approved", source="protective", technique=pos.technique,
+                    reason=FILL_SUMMARY[kind], sector=pos.sector, exit_kind=kind))
+                orders.append((intent_id, OrderRequest(code, "sell", pos.qty), f"{FILL_SUMMARY[kind]} · 시장가 매도 {pos.qty}주"))
+
+            stamp = now.isoformat(timespec="seconds")
+            for intent_id, req, _ in orders:
+                row = s.get(IntentRow, intent_id)
+                assert row is not None
+                row.qty = req.qty
+                repo.update_intent_body(s, row, order_state="sending", sent_at=stamp, order_price=req.price)
+        for event in events:
+            svc.log_event(env, event, day=day)
+
+        for intent_id, req, label in orders:
+            res = await self.broker.place_order(req)
+            with svc.sf() as s, s.begin():
+                row = s.get(IntentRow, intent_id)
+                assert row is not None
+                if res.ok:
+                    repo.update_intent_body(s, row, order_state="live", order_no=res.order_id)
+                    event = _event(row, "broker", f"주문 접수 · {label} · 주문번호 {res.order_id}")
+                elif res.ambiguous:
+                    repo.update_intent_body(s, row, order_state="unknown")
+                    event = _event(row, "error", f"주문 응답이 애매합니다({res.message}). 다시 보내지 않고 조회로 접수 여부를 확인합니다")
+                else:
+                    row.status = "skipped"
+                    repo.update_intent_body(s, row, order_state="done", note=f"주문 거부: {res.message}")
+                    result.skipped.append((repo.row_to_intent(row), res.message))
+                    event = _event(row, "skip", f"주문 거부: {res.message}")
+            svc.log_event(env, event, day=day)

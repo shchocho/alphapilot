@@ -29,11 +29,13 @@ class Scheduler:
 
     거래일 장중(09:00~15:30): QUOTES_EVERY마다(정각이 지나면 바로) 현재가를 받고, 돌파형 매수를 정각 확인한다.
       현재가를 못 받으면 그 차례 확인을 건너뛴다. 한 번도 확인하지 못한 돌파 주문은 일봉 규칙으로 체결한다.
+      키움 환경(모의투자)이면 틱마다 주문 실행기를 돌린다(주문·체결 반영·미체결 취소, app/engine/runner.py).
     거래일 장 마감(15:45) 뒤:
       1) 일봉을 갱신한다. 오늘 봉이 아직 없거나 갱신이 실패하면 RETRY_EVERY마다 다시 시도하고,
          GIVE_UP_AT까지도 못 받으면 원장에 오류를 남기고 그날은 멈춘다(사람이 확인해야 한다).
       2) 시뮬레이션이 최신 일봉을 따라가던 중이면 밀린 거래일을 처리한다. 서버가 멈춰 며칠 밀렸어도
          MAX_CATCH_UP일까지는 차례로 따라잡는다. 과거 구간을 재생하던 중이면 자동으로 진행하지 않는다.
+         키움 환경이면 오늘 장 마감 처리를 한다(늦은 체결·대사·장후 심의, EngineService.close_broker_day).
       3) 하루 한 번 DB 점검(백업·정리·무결성)을 한다.
     health()는 루프가 살아 있는지를 /api/health에 알려 준다.
     """
@@ -59,6 +61,7 @@ class Scheduler:
         self._warned_day: date | None = None
         self._quotes_tried: datetime | None = None
         self._quotes_warned_day: date | None = None
+        self._broker_warned_day: date | None = None
         self.tick_started: datetime | None = None
         self.tick_finished: datetime | None = None
 
@@ -132,6 +135,7 @@ class Scheduler:
         today = now.date()
         if clock.session_phase(now, service.holidays(st)) in ("regular", "closing_auction"):
             await self._quotes(now, st)
+            await self._broker(now, st)
         if not clock.is_trading_day(today, service.holidays(st)) or now.time() < self.REFRESH_AFTER:
             return
         if service.kv.get(SCHEDULER_DONE_KEY) == today.isoformat():
@@ -165,6 +169,7 @@ class Scheduler:
         service.kv.set(SCHEDULER_DONE_KEY, today.isoformat())
         try:
             await self._follow(service.settings())
+            await self._close_broker_day(today)
             await self._sleeves()
         finally:
             await self._maintain(now)
@@ -185,6 +190,31 @@ class Scheduler:
                 self._service.log_event(st.env, Event("data", f"장중 현재가 갱신 실패({type(exc).__name__}: {exc}). {minutes}분마다 다시 시도합니다"))
             return
         self._service.watch_breakouts()
+
+    async def _broker(self, now: datetime, st: EngineSettings) -> None:
+        """키움 주문 실행기를 한 번 돌린다. 실패해도 루프는 계속 돌고 다음 틱(1분 뒤)에 다시 한다."""
+        service = self._service
+        if not service.runner_available(st.env):
+            return
+        try:
+            await service.broker_tick(now)
+        except Exception as exc:  # noqa: BLE001 - 네트워크·증권사 오류는 다음 틱에 다시 한다
+            log.warning("주문 실행기 실패: %s", exc)
+            service.last_error = f"주문 실행기: {type(exc).__name__}: {exc}"
+            if self._broker_warned_day != now.date():  # 장부에는 하루 한 번만 남긴다
+                self._broker_warned_day = now.date()
+                service.log_event(st.env, Event("error", f"키움 주문 실행기 오류({type(exc).__name__}: {exc}). 1분마다 다시 시도합니다"))
+
+    async def _close_broker_day(self, today: date) -> None:
+        service = self._service
+        env = service.settings().env
+        if not service.runner_available(env):
+            return
+        try:
+            await service.close_broker_day(today)
+        except Exception as exc:  # noqa: BLE001 - 기록하고 사람이 확인한다
+            log.exception("장 마감 처리 실패")
+            service.log_event(env, Event("error", f"{today} 장 마감 처리 실패({type(exc).__name__}: {exc}). 다음 날 주문 계획이 없을 수 있습니다"))
 
     async def _sleeves(self) -> None:
         """내 종목 운용: 대기 주문을 체결하고 차례가 된 바구니를 심의한다. 실패해도 엔진은 멈추지 않는다."""

@@ -4,7 +4,9 @@
 정규장 전용 ka11081은 종가·거래량이 달라서, 쌓아 둔 봉과 이어지도록 ka10081을 쓴다.
 키가 없거나 키움이 연달아 실패하면 fallback(네이버)으로 받는다.
 
-키움 클라이언트는 하나만 만들고 엔진의 이벤트 루프에서만 쓴다(토큰·유량 제한을 한곳에서 관리).
+키움 클라이언트는 키마다 하나만 만들고 엔진의 이벤트 루프에서만 쓴다(토큰·유량 제한을 한곳에서 관리).
+주문 실행기(app/engine/runner.py)와 연결 확인도 broker_for로 같은 클라이언트를 쓴다. 같은 키로 클라이언트가 둘이면
+한쪽이 토큰을 새로 받을 때 다른 쪽 토큰이 폐기될 수 있고, 주문 TR은 인증 실패를 다시 시도하지 않는다.
 일봉 갱신(refresh_bars)은 작업 스레드에서 도므로 daily_bars는 그 루프에 일을 넘기고 기다린다.
 """
 
@@ -36,8 +38,7 @@ class KiwoomProvider:
         self._config = config
         self._fallback = fallback
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._broker: KiwoomBroker | None = None
-        self._broker_keys: tuple[str, str, str] | None = None
+        self._brokers: dict[str, tuple[tuple[str, str, str], KiwoomBroker]] = {}  # 환경 → (키, 브로커)
         self._failures = 0
         self._paused_until = 0.0
 
@@ -58,15 +59,20 @@ class KiwoomProvider:
     def _available(self) -> bool:
         return self._keys() is not None and time.monotonic() >= self._paused_until
 
+    async def broker_for(self, env: str) -> KiwoomBroker:
+        """그 환경 키로 된 브로커. 설정 화면에서 키를 바꾸면 클라이언트를 새로 만든다."""
+        keys = (env, *self._config.kiwoom_keys(env))  # type: ignore[arg-type]
+        cached = self._brokers.get(env)
+        if cached is None or cached[0] != keys:
+            if cached is not None:
+                await cached[1].client.aclose()
+            self._brokers[env] = (keys, KiwoomBroker(KiwoomClient(*keys)))  # type: ignore[arg-type]
+        return self._brokers[env][1]
+
     async def _current_broker(self) -> KiwoomBroker:
-        """설정 화면에서 키를 바꾸면 클라이언트를 새로 만든다."""
         keys = self._keys()
         assert keys is not None
-        if self._broker is None or keys != self._broker_keys:
-            if self._broker is not None:
-                await self._broker.client.aclose()
-            self._broker, self._broker_keys = KiwoomBroker(KiwoomClient(*keys)), keys  # type: ignore[arg-type]
-        return self._broker
+        return await self.broker_for(keys[0])
 
     def _failed(self, what: str, exc: BaseException) -> None:
         self._failures += 1
