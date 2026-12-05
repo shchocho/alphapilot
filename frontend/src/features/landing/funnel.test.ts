@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LEDGER_SAMPLE } from "./ledgerSample";
-import { barAt, CAMERA, CHAPTERS, chapterOpacity, chapters, fates, FIELD, field, FUNNEL, INTRO, introScale, normalize, PHASES, phaseAt, PLANS, projector, seeded, smoothstep, standing, travelAt } from "./funnel";
+import { barAt, CAMERA, CHAPTERS, chapterOpacity, chapters, fates, embedded, FIELD, field, FUNNEL, INTRO, introScale, normalize, PHASES, phaseAt, PLANS, projector, seeded, smoothstep, standing, travelAt } from "./funnel";
 
 describe("걸러지는 수", () => {
   it("관문마다 남는 수가 기록과 같다", () => {
@@ -190,6 +190,13 @@ describe("매일 바뀌는 수(공개 데모는 최신 거래일을 보여 준�
     const plan = { name: "가", qty: 1 };
     expect(normalize({ day: "2026-11-17", counts: [143, 22, 30, 9], plans: [plan] }).counts).toEqual([143, 22, 22, 1]);
     expect(normalize({ day: "2026-11-17", counts: [143, 22, 0, 0], plans: [plan] })).toEqual({ day: "2026-11-17", counts: [143, 22, 0, 0], plans: [] });
+  });
+  it("서버가 문서에 넣어 보낸 수를 읽고, 없거나 깨졌으면 표본으로 돌아간다", () => {
+    const data = { day: "2026-12-04", counts: [143, 28, 0, 0], plans: [] };
+    expect(embedded(JSON.stringify(data))).toEqual(data);
+    expect(embedded(null)).toBeUndefined();
+    expect(embedded("{깨진")).toBeUndefined();
+    expect(embedded('{"day": "2026-12-04"}')).toBeUndefined();
   });
 });
 

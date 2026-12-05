@@ -1,6 +1,9 @@
 """API 테스트: 인증·CSRF·재인증·실전 전환 잠금과 주요 화면 엔드포인트."""
 
+import json
+import re
 import time
+from datetime import date
 
 import pyotp
 import pytest
@@ -13,8 +16,9 @@ from app.config import Settings
 from app.data.sample import SampleProvider
 from app.data.universe import load_universe
 from app.engine import service as service_module
+from app.engine.core import Event
 from app.engine.service import EngineService
-from app.store.db import make_engine, make_session_factory
+from app.store.db import IntentRow, make_engine, make_session_factory
 from tests.helpers import END
 
 PASSWORD = "correct horse battery staple"
@@ -575,6 +579,27 @@ def test_hashed_assets_are_cached_long_and_the_page_itself_is_revalidated(tmp_pa
         assert client.get("/").headers["cache-control"] == "no-cache"
         # 없는 자산 주소에 index.html을 돌려주면 브라우저가 HTML을 스크립트로 읽으려다 실패한다
         assert client.get("/assets/missing-000000.js").status_code == 404
+
+
+def test_first_page_carries_the_latest_cycle_counts_without_stock_names(tmp_path, monkeypatch):
+    # 첫 화면 3D 장면은 서버 빌드에서 늘 10/2 표본이었다. 문서에 최신 장후 심의 수를 넣어 보낸다. 로그인 전이라 종목 이름은 뺀다.
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<!doctype html><head><title>t</title></head><body></body>", encoding="utf-8")
+    client, svc, _ = make(tmp_path / "data", monkeypatch, AP_STATIC_DIR=str(dist))
+    with client:
+        assert 'id="ap-funnel"' not in client.get("/").text  # 심의 기록이 없으면 표본을 쓰게 둔다
+        env = svc.settings().env
+        svc.log_event(env, Event("cycle", "장후 심의", payload={"scanned": 143, "signalled": 28, "candidates": 2, "buys": 1}), day=date(2026, 12, 4))
+        with svc.sf() as s, s.begin():
+            s.add(IntentRow(id="i1", env=env, chain_id="c1", created_on="2026-12-04", trade_date="2026-12-07", code="005930",
+                            name="삼성전자", side="buy", qty=13, status="pending", body="{}", created_at="2026-12-04T15:50:00+09:00"))
+        for path in ("/", "/index.html", "/portfolio"):
+            page = client.get(path)
+            assert page.headers["cache-control"] == "no-cache"
+            data = re.search(r'<script type="application/json" id="ap-funnel">(.*?)</script></head>', page.text)
+            assert data and json.loads(data.group(1)) == {"day": "2026-12-04", "counts": [143, 28, 2, 1], "plans": [{"name": "주문 계획 1", "qty": 13}]}
+            assert "삼성전자" not in page.text
 
 
 # ── 내 종목 운용(바구니) ───────────────────────────────────────────────────────

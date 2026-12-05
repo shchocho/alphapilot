@@ -28,9 +28,23 @@ export function normalize(data: FunnelData): FunnelData {
   return { day: data.day, counts, plans: data.plans.slice(0, counts[3]) };
 }
 
+/** 서버가 문서에 넣어 보낸 최신 장후 심의 수(backend/app/api/factory.py). 없거나 깨졌으면 undefined. */
+export function embedded(text: string | null | undefined): FunnelData | undefined {
+  if (!text) return undefined;
+  try {
+    const data = JSON.parse(text) as FunnelData;
+    return typeof data.day === "string" && Array.isArray(data.counts) && Array.isArray(data.plans) ? data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // 공개 데모는 매일 다시 빌드한다(.github/workflows/demo.yml). backend/scripts/export_demo.py가 최신 거래일의 수를
-// funnel.latest.json에 적어 두면 빌드할 때 그 값이 들어온다. 파일이 없거나 데모 빌드가 아니면 표본을 쓴다.
-const latest = import.meta.env.MODE === "demo" ? Object.values(import.meta.glob<FunnelData>("./funnel.latest.json", { eager: true, import: "default" }))[0] : undefined;
+// funnel.latest.json에 적어 두면 빌드할 때 그 값이 들어온다. 서버에서는 서버가 문서에 넣어 보낸 수를 쓴다. 둘 다 없으면 표본을 쓴다.
+const latest =
+  import.meta.env.MODE === "demo"
+    ? Object.values(import.meta.glob<FunnelData>("./funnel.latest.json", { eager: true, import: "default" }))[0]
+    : embedded(typeof document === "undefined" ? null : document.getElementById("ap-funnel")?.textContent);
 const today = normalize(latest ?? SAMPLE);
 const [year, month, date] = today.day.split("-").map(Number);
 

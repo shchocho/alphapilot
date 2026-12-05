@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi import Path as FastApiPath
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
@@ -620,16 +620,31 @@ def create_app(
             return FileResponse(target, media_type=STATIC_TYPES.get(target.suffix.lower()),
                                 headers={"Cache-Control": "public, max-age=31536000, immutable" if immutable else "no-cache"})
 
+        def page() -> Response:
+            # 첫 화면 장면이 최신 장후 심의 수를 그리게 문서에 데이터로 넣는다. 실행되지 않는 JSON이라 CSP(script-src 'self')에 걸리지 않는다.
+            html = index.read_text(encoding="utf-8")
+            try:
+                funnel = views.landing_funnel(svc)
+            except Exception:  # 장부를 못 읽어도 화면은 열려야 한다(장면은 표본을 쓴다)
+                log.exception("첫 화면 심의 수를 읽지 못했습니다")
+                funnel = None
+            if funnel:
+                data = json.dumps(funnel, ensure_ascii=False).replace("<", "\\u003c")  # 값에 </script>가 와도 문서가 깨지지 않게
+                html = html.replace("</head>", f'<script type="application/json" id="ap-funnel">{data}</script></head>', 1)
+            return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
         @app.get("/{path:path}", include_in_schema=False)
         def spa(path: str) -> Response:
             if path.startswith("api/"):
                 return _error(404, "not_found", "없는 주소입니다")
             target = (root / path).resolve()
+            if target == index:
+                return page()
             if path and target.is_file() and root in target.parents:
                 return served(target, immutable=path.startswith("assets/"))
             if path.startswith("assets/"):
                 return _error(404, "not_found", "없는 파일입니다")
-            return served(index, immutable=False)
+            return page()
 
     return app
 

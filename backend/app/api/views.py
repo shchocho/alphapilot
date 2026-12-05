@@ -43,6 +43,22 @@ def _as_of(svc: EngineService) -> date:
     return date.fromisoformat(sim_day) if sim_day else svc.market.last_day()
 
 
+def landing_funnel(svc: EngineService) -> dict[str, Any] | None:
+    """첫 화면 3D 장면의 수: 최신 장후 심의의 살펴본 종목 → 신호 → 심의 → 매수 계획.
+    로그인 전에 보이는 화면이라 종목 이름은 내지 않는다(frontend/src/features/landing/funnel.ts가 읽는다)."""
+    env = svc.settings().env
+    rows = svc.ledger.rows(env=env, after_seq=svc.ledger_epoch(env), kinds=["cycle"], limit=1)
+    if not rows or not rows[0].day:
+        return None
+    cycle = rows[0]
+    payload = json.loads(cycle.payload or "{}")
+    with svc.sf() as s:
+        qtys = list(s.execute(select(IntentRow.qty).where(IntentRow.env == env, IntentRow.created_on == cycle.day, IntentRow.side == "buy")
+                              .order_by(IntentRow.created_at, IntentRow.id)).scalars())
+    counts = [int(payload.get(k, 0)) for k in ("scanned", "signalled", "candidates")] + [len(qtys)]
+    return {"day": cycle.day, "counts": counts, "plans": [{"name": f"주문 계획 {k}", "qty": q} for k, q in enumerate(qtys, 1)]}
+
+
 def _positions(svc: EngineService, env: str, initial_cash: int, as_of: date) -> tuple[list[dict[str, Any]], float, int]:
     assert svc.market is not None
     prices = svc.market.prices_on(as_of)
