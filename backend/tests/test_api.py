@@ -422,6 +422,11 @@ def test_dashboard_reports_account_risk_passbook_and_curve(running, ctx):
     book = data["passbook"]
     assert book["new_count"] == len(book["rows"]) > 0 and book["rows"][0]["seq"] == book["last_seq"]
     assert data["regime"]["label"] in ("상승", "중립", "하락")
+    # 형세 판단의 최근 흐름: 기준일로 끝나는 20거래일, 그리고 오늘의 수(살핌·신호·후보·주문)
+    history = data["regime_history"]
+    assert len(history) == 20 and history[-1]["day"] == data["regime"]["day"]
+    assert all(isinstance(h["allow_new_buys"], bool) for h in history) and data["regime_floor"] == 50
+    assert data["funnel"] is None or len(data["funnel"]["counts"]) == 4
     seen = running.post("/api/ledger/seen", {"seq": book["last_seq"]})
     assert seen.json()["seen_seq"] == book["last_seq"]
     assert client.get("/api/dashboard").json()["passbook"]["new_count"] == 0

@@ -42,6 +42,12 @@
   --color-down: var(--down);
   --color-down-solid: var(--down-solid);
   --color-down-subtle: var(--down-subtle);
+  /* 기보: 메뉴 레일, 돌, 판 격자 */
+  --color-rail: var(--rail);
+  --color-on-rail: var(--on-rail);
+  --color-stone-white: var(--stone-white);
+  --color-stone-white-ink: var(--stone-white-ink);
+  --color-grid-line: var(--grid-line);
 
   --radius-none: var(--radius-none);
   --radius-xs: var(--radius-xs);

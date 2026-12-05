@@ -203,6 +203,12 @@ export interface Dashboard {
   watch: PositionRow[];
   curve: { d: string; equity: number; benchmark: number | null }[];
   regime: RegimeFull | null;
+  /** 기준일로 끝나는 최근 20거래일의 형세 점수와 신규 매수 허용 여부(옛 데모 응답에는 없다) */
+  regime_history?: { day: string; score: number | null; allow_new_buys: boolean }[];
+  /** 이 점수 미만이면 신규 매수를 막는다(반등 후보는 좌석 평균 0 이상만) */
+  regime_floor?: number;
+  /** 가장 최근 장후 심의: [살핀 종목, 신호, 후보, 주문 계획] */
+  funnel?: { day: string; counts: [number, number, number, number] } | null;
 }
 
 export interface Check {

@@ -2,7 +2,7 @@
 
 import * as RD from "@radix-ui/react-dialog";
 import { ChevronRight, CircleAlert, CircleCheck, Info, LoaderCircle, TriangleAlert, X } from "lucide-react";
-import { useId, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { useId, useRef, type ButtonHTMLAttributes, type CSSProperties, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { arrow, direction } from "@/lib/format";
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
@@ -69,6 +69,50 @@ export const SUMMARY = "inline-flex min-h-11 cursor-pointer list-none items-cent
 
 export function Spinner({ className }: { className?: string }) {
   return <LoaderCircle aria-hidden className={cx("spin size-4", className)} />;
+}
+
+// ── 돌(기보) ────────────────────────────────────────────────────────────
+// 검은 돌(잉크로 채움) = 엔진이 한 일, 흰 돌(판 색에 잉크 테두리) = 안 한 일, 빈 교차점 = 기록만. 번호는 그날의 수순이다.
+// 색이 아니라 '채움'으로 구분한다: 어두운 판에서 실물 검정 돌은 빈 고리처럼 보여 뜻이 뒤집힌다.
+
+export type StoneKind = "black" | "white" | "point";
+const STONE: Record<StoneKind, string> = {
+  black: "border-ink bg-ink text-surface",
+  white: "border-ink bg-surface text-ink",
+  point: "",
+};
+
+/** label이 있으면 화면 읽기 프로그램에 뜻을 읽어 주고, 없으면 옆 글자가 설명하는 장식으로 숨긴다. */
+export function Stone({ kind, n, size = "md", label, className, style }: { kind: StoneKind; n?: number | string; size?: "xs" | "sm" | "md"; label?: string; className?: string; style?: CSSProperties }) {
+  const a11y = label ? { role: "img", "aria-label": label } : { "aria-hidden": true };
+  // 큰 흰 돌만 테두리를 두껍게: 작은 돌은 1px이어야 속이 비어 보이지 않는다
+  const edge = size === "md" && kind === "white" ? "border-2" : "border";
+  const box = size === "md" ? "size-8 text-label" : size === "sm" ? "size-5 text-caption" : "size-3";
+  if (kind === "point") {
+    // 빈 교차점: 판의 두 선이 만나는 자리에 작은 점
+    return (
+      <span {...a11y} style={style} className={cx("relative inline-grid shrink-0 place-items-center", box, className)}>
+        <span className="absolute inset-x-0 top-1/2 h-px bg-border" />
+        <span className="absolute inset-y-0 left-1/2 w-px bg-border" />
+        <span className="relative size-1.5 rounded-full bg-ink-muted" />
+      </span>
+    );
+  }
+  return (
+    <span {...a11y} style={style} className={cx("num inline-grid shrink-0 place-items-center rounded-full leading-none font-semibold", box, edge, STONE[kind], className)}>
+      {size !== "xs" && n !== undefined ? n : null}
+    </span>
+  );
+}
+
+/** 돌과 짧은 말: 검은 돌은 먹색 굵은 글자, 흰 돌·교차점은 옅은 글자. 상태색 배지 대신 쓴다. */
+export function StoneMark({ kind, children }: { kind: StoneKind; children: ReactNode }) {
+  return (
+    <span className={cx("inline-flex items-center gap-1.5 text-label whitespace-nowrap", kind === "black" ? "font-semibold text-ink" : "text-ink-secondary")}>
+      <Stone kind={kind} size="xs" />
+      {children}
+    </span>
+  );
 }
 
 // ── 표시 ────────────────────────────────────────────────────────────────
@@ -295,9 +339,9 @@ export function RadioRow<T extends string>({ legend, name, value, onChange, opti
 }
 
 /** 필터처럼 나란히 놓이는 토글 버튼 묶음(탭이 아니다). */
-export function ToggleGroup<T extends string>({ value, onChange, options, label }: { value: T; onChange: (value: T) => void; options: { value: T; label: ReactNode }[]; label: string }) {
+export function ToggleGroup<T extends string>({ value, onChange, options, label, className }: { value: T; onChange: (value: T) => void; options: { value: T; label: ReactNode }[]; label: string; className?: string }) {
   return (
-    <div role="group" aria-label={label} className="flex max-w-full gap-2 overflow-x-auto p-1">
+    <div role="group" aria-label={label} className={cx("flex max-w-full gap-2 overflow-x-auto p-1", className)}>
       {options.map((option) => (
         <button
           key={option.value}

@@ -1,0 +1,157 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-05T00:00:00+09:00",
+  "title": "Design System: AlphaPilot",
+  "extensions": {
+    "colorMeta": {
+      "primary": { "role": "primary", "displayName": "돌 검정 (Stone Ink)", "canonical": "#111315", "tonalRamp": ["#08090a", "#111315", "#2a2e32", "#3a3f44", "#545a60", "#7a7f85", "#c9cdd1", "#eef0ee"] },
+      "ink": { "role": "neutral", "displayName": "먹 글자", "canonical": "#111315" },
+      "accent": { "role": "secondary", "displayName": "해설 청록 (Commentary Teal)", "canonical": "#0f5e63", "tonalRamp": ["#062a2c", "#0a4a4e", "#0f5e63", "#2b7f83", "#72c7c3", "#93d8d4", "#c4e7e5", "#e2f0ef"] },
+      "accent-subtle": { "role": "secondary", "displayName": "옅은 해설 청록 (해설 상자 전용)", "canonical": "#e2f0ef" },
+      "canvas": { "role": "neutral", "displayName": "기보지", "canonical": "#eef0ee", "tonalRamp": ["#0a0b0c", "#0f1112", "#17191b", "#2a2e31", "#d3d7d4", "#e3e6e4", "#eef0ee", "#ffffff"] },
+      "surface": { "role": "neutral", "displayName": "흰 판", "canonical": "#ffffff" },
+      "surface-sunken": { "role": "neutral", "displayName": "움푹한 판", "canonical": "#e3e6e4" },
+      "rail": { "role": "neutral", "displayName": "돌 검정 레일", "canonical": "#111315" },
+      "on-rail": { "role": "neutral", "displayName": "레일 글자", "canonical": "#c9cdd1" },
+      "stone-white": { "role": "neutral", "displayName": "흰 알약 / 흰 돌", "canonical": "#ffffff" },
+      "border": { "role": "neutral", "displayName": "격자 회색", "canonical": "#7a7f85" },
+      "divider": { "role": "neutral", "displayName": "구분선", "canonical": "#dde1de" },
+      "grid-line": { "role": "neutral", "displayName": "판 격자", "canonical": "#e3e6e8" },
+      "up": { "role": "tertiary", "displayName": "상승 빨강", "canonical": "#c2272b", "tonalRamp": ["#5c1214", "#93201a", "#c2272b", "#d9363a", "#e5484d", "#ff8a8a", "#f8c9ca", "#fdecec"] },
+      "down": { "role": "tertiary", "displayName": "하락 파랑", "canonical": "#1d58d0", "tonalRamp": ["#0b2463", "#102349", "#1d58d0", "#2f6fed", "#3b7bf0", "#8bb6ff", "#c9dbfd", "#eaf1fe"] },
+      "danger": { "role": "status", "displayName": "위험 (80% 이상, 오류)", "canonical": "#b3261e" },
+      "warning": { "role": "status", "displayName": "주의 (50% 이상, 실전 모드)", "canonical": "#875200" },
+      "success": { "role": "status", "displayName": "정상", "canonical": "#2b6a2f" },
+      "dark-canvas": { "role": "neutral", "displayName": "밤 대국판", "canonical": "#0f1112" },
+      "dark-rail": { "role": "neutral", "displayName": "밤 레일", "canonical": "#08090a" },
+      "dark-accent": { "role": "secondary", "displayName": "밤 해설 청록", "canonical": "#72c7c3" }
+    },
+    "typographyMeta": {
+      "page-title": { "displayName": "Page title", "purpose": "판정 문장과 화면 제목. 26px, 1024px 이상 34px." },
+      "section-title": { "displayName": "Section title", "purpose": "패널 머리글." },
+      "body": { "displayName": "Body", "purpose": "앱 화면 본문(Utility 레이어 14px)." },
+      "label": { "displayName": "Label", "purpose": "버튼·배지·돌 옆 말·표 머리." },
+      "caption": { "displayName": "Caption", "purpose": "보조 설명, 축 글자." },
+      "data": { "displayName": "Data", "purpose": "거래 번호·시각(IBM Plex Mono)." },
+      "stat": { "displayName": "Stat", "purpose": "지표 숫자(IBM Plex Mono)." },
+      "display": { "displayName": "Display", "purpose": "로그인 전 첫 화면에서만." }
+    },
+    "shadows": [
+      { "name": "shadow-2", "value": "0 12px 32px -12px rgba(17, 19, 21, 0.2), 0 2px 6px rgba(17, 19, 21, 0.06)", "purpose": "메뉴, 차트 툴팁, 토스트 같은 떠 있는 작은 것." },
+      { "name": "shadow-3", "value": "0 32px 80px -24px rgba(17, 19, 21, 0.32), 0 4px 12px rgba(17, 19, 21, 0.08)", "purpose": "대화상자와 아래 시트." }
+    ],
+    "motion": [
+      { "name": "duration-fast", "value": "140ms", "purpose": "기본 전환(색, 화살표 회전, 메뉴 등장)." },
+      { "name": "duration-slow", "value": "360ms", "purpose": "새 줄 강조, 대화상자, 시트." },
+      { "name": "ease-standard", "value": "cubic-bezier(0.2, 0, 0, 1)", "purpose": "기본 곡선." },
+      { "name": "ease-enter", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "떠 있는 표면의 등장." },
+      { "name": "press", "value": "scale(0.98)", "purpose": "버튼 누름." }
+    ],
+    "breakpoints": [
+      { "name": "md", "value": "768px", "note": "기보 표가 표 모양이 된다. 형세 판단 두 칸 시작." },
+      { "name": "lg", "value": "1024px", "note": "200px 레일 등장, 아래 탭 줄 사라짐." },
+      { "name": "regime", "value": "1400px", "note": "오른쪽 380px 열, 상태 띠에 형세 표시." }
+    ],
+    "rasterProvenance": [
+      { "files": "frontend/public/landing/console-{desktop,mobile}-{light,dark}.webp", "source": "개발 DB 복사본에서 돌린 개발 빌드의 화면 캡처, 시뮬레이션 기준일 2026-09-09. 실제 계좌 데이터 아님, AI 그림 아님." }
+    ],
+    "worldReference": "seed:befbeb656d507cf2"
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "먹색 채움. 화면의 목적이 되는 행동 하나(승인)에만.",
+      "html": "<button class=\"ds-btn-primary\">매수 승인 · 99주</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; height: 40px; padding: 0 16px; border: 0; border-radius: var(--radius-md, 8px); background: var(--primary, #111315); color: var(--on-primary, #fff); font: 600 15px/1.2 'Pretendard Variable', Pretendard, sans-serif; transition: background-color 140ms cubic-bezier(0.2,0,0,1), scale 140ms; cursor: pointer; } .ds-btn-primary:hover { background: var(--primary-hover, #2a2e32); } .ds-btn-primary:active { scale: 0.98; } .ds-btn-primary:focus-visible { outline: 2px solid var(--focus, #0f5e63); outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "옅은 회색. 거절, 여기까지 확인.",
+      "html": "<button class=\"ds-btn-secondary\">거절</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; height: 40px; padding: 0 16px; border: 0; border-radius: var(--radius-md, 8px); background: var(--secondary, #e3e6e4); color: var(--ink, #111315); font: 600 15px/1.2 'Pretendard Variable', Pretendard, sans-serif; transition: background-color 140ms; cursor: pointer; } .ds-btn-secondary:hover { background: var(--secondary-hover, #d3d7d4); } .ds-btn-secondary:active { scale: 0.98; } .ds-btn-secondary:focus-visible { outline: 2px solid var(--focus, #0f5e63); outline-offset: 2px; }"
+    },
+    {
+      "name": "번호 돌",
+      "kind": "custom",
+      "refersTo": "stone-black",
+      "description": "검은 돌 = 한 일, 흰 돌 = 안 한 일, 빈 교차점 = 기록만. 숫자는 그날의 수순.",
+      "html": "<span class=\"ds-stone ds-stone-black\">7</span> <span class=\"ds-stone ds-stone-white\">8</span> <span class=\"ds-point\"><i></i></span>",
+      "css": ".ds-stone { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 999px; font: 600 13px/1 'Pretendard Variable', Pretendard, sans-serif; font-variant-numeric: tabular-nums; vertical-align: middle; } .ds-stone-black { background: var(--ink, #111315); color: var(--surface, #fff); border: 1px solid var(--ink, #111315); } .ds-stone-white { background: var(--surface, #fff); color: var(--ink, #111315); border: 2px solid var(--ink, #111315); } .ds-point { position: relative; display: inline-block; width: 32px; height: 32px; vertical-align: middle; background: linear-gradient(var(--border, #7a7f85), var(--border, #7a7f85)) center / 1px 100% no-repeat, linear-gradient(var(--border, #7a7f85), var(--border, #7a7f85)) center / 100% 1px no-repeat; } .ds-point i { position: absolute; inset: 0; margin: auto; width: 6px; height: 6px; border-radius: 999px; background: var(--ink-muted, #545a60); }"
+    },
+    {
+      "name": "해설 상자",
+      "kind": "card",
+      "refersTo": "commentary-box",
+      "description": "형세 판단 아래의 해설. accent-subtle을 쓰는 유일한 면.",
+      "html": "<section class=\"ds-note\"><h3>해설</h3><p>형세 점수 61점으로 기준 50점 이상이라 신규 매수를 허용합니다.</p></section>",
+      "css": ".ds-note { border-radius: var(--radius-md, 8px); background: var(--accent-subtle, #e2f0ef); padding: 10px 12px; color: var(--ink, #111315); font: 400 14px/1.6 'Pretendard Variable', Pretendard, sans-serif; } .ds-note h3 { margin: 0 0 4px; font-size: 13px; font-weight: 700; color: var(--accent, #0f5e63); } .ds-note p { margin: 0; }"
+    },
+    {
+      "name": "Panel",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "흰 판, 구분선 테두리, 12px 모서리, 그림자 없음.",
+      "html": "<section class=\"ds-panel\"><header>기보</header><div class=\"ds-panel-body\">새 기록 12건</div></section>",
+      "css": ".ds-panel { border: 1px solid var(--divider, #dde1de); border-radius: var(--radius-lg, 12px); background: var(--surface, #fff); color: var(--ink, #111315); font: 400 14px/1.6 'Pretendard Variable', Pretendard, sans-serif; } .ds-panel header { min-height: 44px; display: flex; align-items: center; padding: 6px 16px; border-bottom: 1px solid var(--divider, #dde1de); font-size: 16px; font-weight: 600; } .ds-panel-body { padding: 16px; }"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "40px, 격자 회색 테두리, 청록 포커스.",
+      "html": "<input class=\"ds-input\" placeholder=\"종목명 또는 코드\" />",
+      "css": ".ds-input { height: 40px; width: 240px; padding: 0 12px; border: 1px solid var(--border, #7a7f85); border-radius: var(--radius-md, 8px); background: var(--surface, #fff); color: var(--ink, #111315); font: 400 14px/1.6 'Pretendard Variable', Pretendard, sans-serif; transition: border-color 140ms; } .ds-input:hover { border-color: var(--ink-secondary, #3a3f44); } .ds-input:focus-visible { outline: 2px solid var(--focus, #0f5e63); outline-offset: 0; border-color: var(--focus, #0f5e63); }"
+    },
+    {
+      "name": "Rail Navigation",
+      "kind": "nav",
+      "refersTo": "rail",
+      "description": "200px 돌 검정 레일. 활성 항목은 흰 알약.",
+      "html": "<nav class=\"ds-rail\"><a class=\"ds-rail-item is-active\" href=\"#\">관제</a><a class=\"ds-rail-item\" href=\"#\">종목 발굴</a><a class=\"ds-rail-item\" href=\"#\">AI 위원회</a></nav>",
+      "css": ".ds-rail { width: 200px; padding: 12px; background: var(--rail, #111315); display: flex; flex-direction: column; gap: 4px; font: 500 14px/1.6 'Pretendard Variable', Pretendard, sans-serif; } .ds-rail-item { display: flex; align-items: center; height: 40px; padding: 0 12px; border-radius: var(--radius-md, 8px); color: var(--on-rail, #c9cdd1); text-decoration: none; transition: background-color 140ms, color 140ms; } .ds-rail-item:hover { background: rgba(201, 205, 209, 0.15); color: var(--stone-white, #fff); } .ds-rail-item.is-active { background: var(--stone-white, #fff); color: var(--stone-white-ink, #111315); font-weight: 600; } .ds-rail-item:focus-visible { outline: 2px solid var(--stone-white, #fff); outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "기보와 해설",
+    "overview": "엔진의 하루를 한 판의 기보로 적는다. 판단마다 번호 돌을 놓는다. 옆의 해설이 이유를 적는다. 세계의 출처: 바둑 기보와 해설, seed:befbeb656d507cf2. 밀도는 높고 조용하다. 흰 판 위에 먹색 글자와 돌, 해설에만 청록을 쓴다. 메뉴·표·버튼·폼은 표준 웹 부품이다.",
+    "keyCharacteristics": [
+      "차가운 기보지 바탕 + 흰 판 + 돌 검정 메뉴 레일.",
+      "검은 돌 = 한 일, 흰 돌 = 안 한 일, 빈 교차점 = 기록만.",
+      "청록은 해설·링크·포커스·선택에만.",
+      "주 버튼은 먹색으로 채운다. 색으로 채운 버튼은 없다.",
+      "상승 빨강, 하락 파랑. 항상 부호·▲▼와 함께.",
+      "그림자는 떠 있는 것(대화상자·시트·메뉴·툴팁·토스트)에만."
+    ],
+    "rules": [
+      { "name": "해설 한 목소리 규칙", "body": "청록은 해설 글·링크·포커스·선택에만 쓴다. 승인 카드, 계획 상자, 차트 계열, 상태 표시는 청록으로 칠하지 않는다. --data-1은 먹색이다.", "section": "colors" },
+      { "name": "해설 상자 하나 규칙", "body": "accent-subtle로 칠한 면은 형세 판단의 해설 상자 하나뿐이다.", "section": "colors" },
+      { "name": "먹이 기본 규칙", "body": "평소 상태(엔진 가동, 손실 50% 미만 막대, 수량 축소 글자, 기법 상태)는 먹색과 돌로 말한다. 초록·호박색은 쓰지 않는다. 상태색은 진짜 위험에만 남긴다.", "section": "colors" },
+      { "name": "방향은 부호와 함께 규칙", "body": "상승·하락은 색만으로 말하지 않는다. 늘 +/−와 ▲▼를 붙인다.", "section": "colors" },
+      { "name": "고정폭 숫자 규칙", "body": "금액·수량·비율은 모두 .num(tabular-nums)로 자릿수를 맞춘다.", "section": "typography" },
+      { "name": "낱말을 끊지 않는다 규칙", "body": "본문은 word-break: keep-all. 한국어 낱말 중간에서 줄을 바꾸지 않는다.", "section": "typography" },
+      { "name": "평평한 판 규칙", "body": "판 위에 놓인 것(패널, 승인 카드, 표)은 그림자가 없다. 그림자는 판 위에 떠 있는 것만 가진다.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do 엔진의 판단은 번호 돌로 적는다: 검은 돌 = 한 일, 흰 돌 = 안 한 일, 빈 교차점 = 기록만.",
+      "Do 이유는 해설 열·해설 상자에 청록 글자로 적는다.",
+      "Do 주 행동은 먹색(primary) 버튼 하나로 둔다.",
+      "Do 상승은 빨강, 하락은 파랑, 늘 부호·▲▼와 함께 쓴다.",
+      "Do 금액·수량·비율은 .num, 번호·시각은 Plex Mono로 쓴다.",
+      "Do 어두운 화면은 [data-theme=\"dark\"] 하나로만 바꾼다. 기본은 기기 설정을 따른다.",
+      "Do 패널은 흰 판 + divider 테두리 + 12px 모서리로 둔다."
+    ],
+    "donts": [
+      "Don't 청록(accent)으로 버튼·승인 카드·계획 상자·차트 계열·상태 표시를 칠하지 않는다.",
+      "Don't 해설 상자 말고 다른 면을 accent-subtle로 칠하지 않는다.",
+      "Don't 평소 상태를 초록·호박색으로 칠하지 않는다. 상태색은 50%·80% 게이지, 오류, 실전 모드, 그리고 ✓·✗ 아이콘이나 낱말이 함께 있는 통과·거부·승인 결과 표시에만.",
+      "Don't 판 위에 놓인 패널·카드에 그림자를 주지 않는다.",
+      "Don't 총자산 큰 숫자와 같은 카드 격자로 화면을 열지 않는다.",
+      "Don't 돌의 뜻을 색으로만 구분하지 않는다. 채움으로 구분한다.",
+      "Don't 첫 화면 이미지를 실제 계좌 캡처나 AI 그림으로 바꾸지 않는다."
+    ]
+  }
+}

@@ -41,7 +41,7 @@
   button:disabled { cursor: not-allowed; }
   input, select, textarea { font: inherit; color: inherit; caret-color: var(--ink); }
   a { color: inherit; text-underline-offset: 3px; }
-  /* 문장 속 링크와 빈 상태의 다음 행동: 클래스 없이 쓰면 보라 + 밑줄로 링크임을 알린다(색만으로 구별하지 않는다).
+  /* 문장 속 링크와 빈 상태의 다음 행동: 클래스 없이 쓰면 청록 + 밑줄로 링크임을 알린다(색만으로 구별하지 않는다).
      내비·카드 제목처럼 모양을 따로 정한 링크는 클래스를 달고 있어 여기에 걸리지 않는다. */
   a:not([class]) { color: var(--accent); font-weight: 600; text-decoration: underline; text-decoration-thickness: 1px; }
   a:not([class]):hover { color: var(--accent-hover); }
@@ -54,7 +54,7 @@
   .num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
   /* 거래번호·코드: 데이터용 mono */
   .stamp { font-family: var(--font-mono); font-size: 13px; line-height: 1.5; font-variant-numeric: tabular-nums; }
-  /* 통장정리의 "여기까지 확인함" 절취선 */
+  /* 기보의 "여기까지 확인함" 절취선 */
   .tear { border-top: 1px dashed var(--border); }
   /* 로딩 자리표시: 레이아웃이 보이는 스켈레톤 */
   .skeleton { background: var(--surface-sunken); border-radius: var(--radius-xs); animation: pulse 1.4s var(--ease-standard) infinite; }

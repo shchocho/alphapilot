@@ -1,4 +1,4 @@
-/** 앱 틀: 종이 바탕 내비(넓은 화면)·하단 탭(좁은 화면), 상단 상태 띠, 엔진 켜기·멈추기. */
+/** 앱 틀: 돌 검정 메뉴 레일(넓은 화면)·하단 탭(좁은 화면), 상단 상태 띠, 엔진 켜기·멈추기. */
 
 import * as RD from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
@@ -6,7 +6,7 @@ import { Bot, ChevronDown, Ellipsis, FlaskConical, Gavel, LayoutDashboard, LogOu
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { toast } from "sonner";
-import { Badge, Button, cx, Field, Modal, Notice, Spinner, TextInput, type Tone } from "@/components/ui";
+import { Badge, Button, cx, Field, Modal, Notice, Spinner, Stone, TextInput, type Tone } from "@/components/ui";
 import { api } from "@/lib/api";
 import { dayLabel, duration, pct } from "@/lib/format";
 import { notifyError, refreshAll, useLiveEvents, useStatus } from "@/lib/queries";
@@ -52,7 +52,7 @@ export function Shell({ children }: { children: ReactNode }) {
         본문으로 건너뛰기
       </a>
       <Rail status={s} />
-      <div className="lg:pl-60">
+      <div className="lg:pl-50">
         <StatusBar status={s} />
         <main id="main" tabIndex={-1} className="mx-auto max-w-wide px-4 pt-4 pb-24 outline-none lg:px-6 lg:pb-10">
           {s && <GlobalNotices status={s} />}
@@ -65,14 +65,19 @@ export function Shell({ children }: { children: ReactNode }) {
 }
 
 // ── 내비게이션(넓은 화면) ───────────────────────────────────────────────
-// 잉크와 종이 바탕 위의 240px 내비. 지금 있는 곳은 잉크 글자와 옅은 채움으로 표시한다.
+// 돌 검정 200px 레일. 지금 있는 곳은 흰 알약(흰 돌 색)으로 표시한다. 레일 위에서는 포커스 링도 밝은 색으로 바꾼다.
 
 function Rail({ status }: { status: Status | undefined }) {
   const { logout } = useAuth();
   return (
-    <aside className="fixed inset-y-0 left-0 z-(--z-sticky) hidden w-60 flex-col border-r border-divider bg-canvas lg:flex">
-      <div className="flex h-12 items-center border-b border-divider px-5">
-        <p className="text-h6 font-semibold text-ink">AlphaPilot</p>
+    <aside className="fixed inset-y-0 left-0 z-(--z-sticky) hidden w-50 flex-col bg-rail text-on-rail [--focus:var(--stone-white)] lg:flex">
+      <div className="flex h-12 items-center gap-2 px-5">
+        {/* 레일은 두 테마 모두 어두우므로 돌의 잉크·판 색을 레일 기준으로 바꿔 쓴다 */}
+        <span aria-hidden className="flex [--ink:var(--stone-white)] [--surface:var(--rail)]">
+          <Stone kind="black" size="xs" />
+          <Stone kind="white" size="xs" className="-ml-1" />
+        </span>
+        <p className="text-h6 font-semibold text-stone-white">AlphaPilot</p>
       </div>
       <nav aria-label="주 메뉴" className="flex-1 space-y-1 p-3">
         {NAV.map((item) => (
@@ -83,14 +88,14 @@ function Rail({ status }: { status: Status | undefined }) {
             className={({ isActive }) =>
               cx(
                 "flex h-10 items-center gap-3 rounded-md px-3 text-body-sm no-underline transition-colors duration-(--duration-fast)",
-                isActive ? "bg-secondary font-semibold text-ink" : "font-medium text-ink-secondary hover:bg-secondary hover:text-ink",
+                isActive ? "bg-stone-white font-semibold text-stone-white-ink" : "font-medium text-on-rail hover:bg-on-rail/15 hover:text-stone-white",
               )
             }
           >
             <item.icon aria-hidden className="size-5 shrink-0" />
             <span className="flex-1">{item.label}</span>
             {item.to === "/auto" && (status?.pending_approvals ?? 0) > 0 && (
-              <span className="num grid h-5 min-w-5 place-items-center rounded-full bg-accent px-1 text-caption font-semibold text-on-accent">
+              <span className="num grid h-5 min-w-5 place-items-center rounded-full bg-stone-white px-1 text-caption font-semibold text-stone-white-ink">
                 <span aria-hidden>{status?.pending_approvals}</span>
                 <span className="sr-only">승인 대기 {status?.pending_approvals}건</span>
               </span>
@@ -98,9 +103,9 @@ function Rail({ status }: { status: Status | undefined }) {
           </NavLink>
         ))}
       </nav>
-      <div className="space-y-3 border-t border-divider p-3">
+      <div className="space-y-3 border-t border-on-rail/20 p-3">
         {status && (
-          <p className="num px-3 text-caption text-ink-muted">
+          <p className="num px-3 text-caption text-on-rail">
             {status.broker.kind === "kiwoom" ? "키움증권 연결됨" : status.broker.mock_keys || status.broker.live_keys ? "키움 키 등록됨 · 지금은 가상 계좌" : "증권사 연결 전 · 가상 계좌"}
             {status.data_day && (
               <>
@@ -116,8 +121,8 @@ function Rail({ status }: { status: Status | undefined }) {
             )}
           </p>
         )}
-        <ThemeSwitch />
-        <button type="button" onClick={() => void logout()} className="flex h-10 w-full items-center gap-3 rounded-md px-3 text-body-sm font-medium text-ink-secondary transition-colors duration-(--duration-fast) hover:bg-secondary hover:text-ink">
+        <ThemeSwitch onRail />
+        <button type="button" onClick={() => void logout()} className="flex h-10 w-full items-center gap-3 rounded-md px-3 text-body-sm font-medium text-on-rail transition-colors duration-(--duration-fast) hover:bg-on-rail/15 hover:text-stone-white">
           <LogOut aria-hidden className="size-5" />
           로그아웃
         </button>
@@ -126,7 +131,7 @@ function Rail({ status }: { status: Status | undefined }) {
   );
 }
 
-function ThemeSwitch() {
+function ThemeSwitch({ onRail = false }: { onRail?: boolean }) {
   const [theme, setTheme] = useTheme();
   const options: { value: ThemeChoice; label: string; icon: LucideIcon }[] = [
     { value: "system", label: "기기 설정", icon: Monitor },
@@ -145,7 +150,13 @@ function ThemeSwitch() {
           onClick={() => setTheme(o.value)}
           className={cx(
             "tap grid h-8 place-items-center rounded-md border transition-colors duration-(--duration-fast)",
-            theme === o.value ? "border-ink bg-secondary text-ink" : "border-divider text-ink-secondary hover:bg-secondary hover:text-ink",
+            onRail
+              ? theme === o.value
+                ? "border-stone-white bg-stone-white text-stone-white-ink"
+                : "border-on-rail/30 text-on-rail hover:bg-on-rail/15 hover:text-stone-white"
+              : theme === o.value
+                ? "border-ink bg-secondary text-ink"
+                : "border-divider text-ink-secondary hover:bg-secondary hover:text-ink",
           )}
         >
           <o.icon aria-hidden className="size-4" />
@@ -159,7 +170,8 @@ function ThemeSwitch() {
 
 // 거래 환경 표시: 시뮬레이션은 잉크 배지, 모의투자는 외곽선, 실전은 경고색 + 아이콘
 const MODE_TONE: Record<Status["env"], Tone> = { sim: "neutral", mock: "outline", live: "warning" };
-const STATE_DOT: Record<Status["state"], string> = { running: "bg-success", paused: "bg-warning", stopped: "bg-ink-muted" };
+// 엔진 상태도 기보의 돌로: 가동 중이면 검은 돌(두는 중), 일시정지·정지면 흰 돌(두지 않음)
+const STATE_STONE: Record<Status["state"], "black" | "white"> = { running: "black", paused: "white", stopped: "white" };
 
 function StatusBar({ status }: { status: Status | undefined }) {
   if (!status) {
@@ -179,7 +191,7 @@ function StatusBar({ status }: { status: Status | undefined }) {
 
       {/* 엔진 상태는 띠에서 가장 늦게 잘려야 한다. 짧은 상태 이름은 줄이지 않고, 길 수 있는 처리 중 문구만 말줄임한다. */}
       <span className={cx("flex items-center gap-2 font-semibold text-ink", status.busy ? "min-w-0" : "shrink-0")} aria-live="polite">
-        {status.busy ? <Spinner className="shrink-0 text-ink-secondary" /> : <span aria-hidden className={cx("size-2 shrink-0 rounded-full", STATE_DOT[status.state])} />}
+        {status.busy ? <Spinner className="shrink-0 text-ink-secondary" /> : <Stone kind={STATE_STONE[status.state]} size="xs" />}
         <span className="truncate" title={status.busy || undefined}>
           {status.busy || status.state_label}
         </span>
@@ -205,8 +217,13 @@ function StatusBar({ status }: { status: Status | undefined }) {
       </span>
 
       {status.regime && (
-        <span className="hidden shrink-0 text-ink-secondary xl:inline">
-          시장 {status.regime.label} · {status.regime.allow_new_buys ? <>투자 비중 상한 {pct(status.regime.exposure_cap, 0, false)}</> : "새 매수 중단"}
+        // 형세: 검은 돌 = 신규 매수 열림, 흰 돌 = 막힘(반등 후보만). 1400px 미만에서는 기준일을 자르지 않도록 숨기고 관제 제목 아래 줄이 대신한다
+        <span className="num hidden shrink-0 items-center gap-2 text-ink-secondary min-[1400px]:flex">
+          <Stone kind={status.regime.allow_new_buys ? "black" : "white"} size="xs" />
+          <span>
+            형세 {status.regime.label} <span className="font-semibold text-ink">{Math.round(status.regime.score)}</span> ·{" "}
+            {status.regime.allow_new_buys ? <>신규 매수 열림 · 비중 상한 {pct(status.regime.exposure_cap, 0, false)}</> : "신규 매수 막힘 · 반등 후보만"}
+          </span>
         </span>
       )}
 
@@ -218,13 +235,13 @@ function StatusBar({ status }: { status: Status | undefined }) {
         <span className="hidden xl:inline">오늘 손실 한도</span>
         {/* 트랙은 divider 색: 다크에서 sunken은 바탕보다 어두워 트랙이 사라진다 */}
         <span aria-hidden className="block h-1 w-16 overflow-hidden rounded-full bg-divider">
-          <span className={cx("block h-full rounded-full", used >= 0.8 ? "bg-danger" : used >= 0.5 ? "bg-warning" : "bg-success")} style={{ width: `${Math.max(used * 100, used > 0 ? 6 : 0)}%` }} />
+          <span className={cx("block h-full rounded-full", used >= 0.8 ? "bg-danger" : used >= 0.5 ? "bg-warning" : "bg-ink")} style={{ width: `${Math.max(used * 100, used > 0 ? 6 : 0)}%` }} />
         </span>
         <span className="num font-semibold text-ink">{pct(used, 0, false)} 사용</span>
       </span>
 
       {status.pending_approvals > 0 && (
-        <Link to="/auto" className="num hidden h-8 shrink-0 items-center rounded-md bg-accent-subtle px-3 text-label font-semibold text-ink no-underline transition-colors duration-(--duration-fast) hover:text-accent sm:flex">
+        <Link to="/auto" className="num hidden h-8 shrink-0 items-center rounded-md border border-border bg-surface px-3 text-label font-semibold text-ink no-underline transition-colors duration-(--duration-fast) hover:text-accent sm:flex">
           승인 대기 {status.pending_approvals}건
         </Link>
       )}
@@ -480,7 +497,7 @@ function TabBar({ pending }: { pending: number }) {
             <item.icon aria-hidden className="size-5" />
             {item.short}
             {item.to === "/auto" && pending > 0 && (
-              <span className="num absolute top-1 left-1/2 ml-2 grid h-5 min-w-5 place-items-center rounded-full bg-accent px-1 text-caption font-semibold text-on-accent">
+              <span className="num absolute top-1 left-1/2 ml-2 grid h-5 min-w-5 place-items-center rounded-full bg-ink px-1 text-caption font-semibold text-surface">
                 <span aria-hidden>{pending}</span>
                 <span className="sr-only">승인 대기 {pending}건</span>
               </span>

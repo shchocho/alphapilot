@@ -4,11 +4,11 @@ import { ArrowDown, ArrowUp, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Sparkline } from "@/components/charts";
-import { Badge, cx, Delta, Empty, ErrorState, PageHeader, Panel, SkeletonRows, Spinner, TextInput, ToggleGroup } from "@/components/ui";
+import { cx, Delta, Empty, ErrorState, PageHeader, Panel, SkeletonRows, Spinner, Stone, StoneMark, TextInput, ToggleGroup } from "@/components/ui";
 import { errorMessage } from "@/lib/api";
 import { dayLabel, labelOf, num, pct, wonShort } from "@/lib/format";
-import { DATA_SOURCE, planText, TECH_STATE, TECH_STATE_TONE } from "@/lib/labels";
-import { useScreener, useStockSearch } from "@/lib/queries";
+import { DATA_SOURCE, horizonGroups, planText, TECH_STATE, TECH_STATE_STONE } from "@/lib/labels";
+import { useScreener, useStatus, useStockSearch } from "@/lib/queries";
 import type { ScreenerRow, TechniqueMeta } from "@/lib/types";
 
 const KIND_NOTE: Record<TechniqueMeta["kind"], string> = {
@@ -22,6 +22,7 @@ type SortKey = "score" | "change_pct" | "rs" | "value20";
 export default function DiscoverPage() {
   const [params, setParams] = useSearchParams();
   const screener = useScreener(params.get("t"));
+  const regime = useStatus().data?.regime;
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "score", desc: true });
 
   const rows = useMemo(() => {
@@ -66,22 +67,35 @@ export default function DiscoverPage() {
         actions={<StockSearch />}
       />
 
-      <div className="mb-3">
-        <ToggleGroup
-          label="기법 고르기"
-          value={requested}
-          onChange={(key) => setParams({ t: key }, { replace: true })}
-          options={data.techniques.map((t) => ({
-            value: t.key,
-            label: (
-              <span className="num flex items-center gap-2">
-                {t.name}
-                <span className="text-ink-muted">{t.count ?? 0}</span>
-              </span>
-            ),
-          }))}
-        />
+      {/* 기법을 보유 기간으로 묶는다. 묶음마다 단추 무리가 하나다(같은 값을 공유하므로 눌린 단추는 늘 하나). */}
+      <div className="mb-3 flex flex-wrap gap-x-6 gap-y-2">
+        {horizonGroups(data.techniques).map((group) => (
+          <div key={group.label} className="min-w-0 max-w-full">
+            <p className="px-1 text-label text-ink-muted">{group.label}</p>
+            <ToggleGroup
+              label={`기법 고르기: ${group.label}`}
+              className="flex-wrap"
+              value={requested}
+              onChange={(key) => setParams({ t: key }, { replace: true })}
+              options={group.items.map((t) => ({
+                value: t.key,
+                label: (
+                  <span className="num flex items-center gap-2">
+                    {t.name}
+                    <span className="text-ink-muted">{t.count ?? 0}</span>
+                  </span>
+                ),
+              }))}
+            />
+          </div>
+        ))}
       </div>
+      {regime && !regime.allow_new_buys && (
+        <p className="num mb-3 flex items-start gap-2 text-body-sm text-ink-secondary">
+          <Stone kind="white" size="xs" className="mt-1" />
+          형세 {regime.label} {num(regime.score)}점으로 신규 매수가 막혀 있습니다. 이런 날에는 과매도 반등 후보 가운데 좌석 평균이 0 이상인 종목만 삽니다.
+        </p>
+      )}
 
       {active && (
         <section className="mb-4 rounded-lg border border-divider bg-surface p-4" aria-label={`${active.name} 기법 설명`}>
@@ -179,7 +193,7 @@ export default function DiscoverPage() {
                         </span>
                       </td>
                       <td className="border-b border-divider px-3 py-2">
-                        <Badge tone={TECH_STATE_TONE[row.state] ?? "neutral"}>{labelOf(TECH_STATE, row.state)}</Badge>
+                        <StoneMark kind={TECH_STATE_STONE[row.state] ?? "white"}>{labelOf(TECH_STATE, row.state)}</StoneMark>
                       </td>
                       <td className="num border-b border-divider px-3 py-2 text-right text-body-sm text-ink">{row.rs !== null ? num(row.rs) : ""}</td>
                       <td className="num border-b border-divider px-3 py-2 text-right text-body-sm text-ink">{wonShort(row.value20)}</td>
@@ -211,7 +225,7 @@ export default function DiscoverPage() {
                     </div>
                     <div className="mt-2 flex items-center justify-between gap-3">
                       <span className="num flex flex-wrap items-center gap-2 text-label text-ink-secondary">
-                        <Badge tone={TECH_STATE_TONE[row.state] ?? "neutral"}>{labelOf(TECH_STATE, row.state)}</Badge>
+                        <StoneMark kind={TECH_STATE_STONE[row.state] ?? "white"}>{labelOf(TECH_STATE, row.state)}</StoneMark>
                         점수 {num(row.score)} · 조건 {row.passed}/{row.total}
                         {row.rs !== null && <> · 상대강도 {num(row.rs)}</>}
                       </span>

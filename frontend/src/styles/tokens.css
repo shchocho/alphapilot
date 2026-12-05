@@ -1,79 +1,31 @@
 /* AlphaPilot tokens.css — Universal Design DNA 토큰(이름과 역할 고정)에 프로젝트가 정한 값만 바꿨다.
-   바꾼 것: 기본 테마(다크 남색 슬레이트), accent 계열(보라), 가격 방향 색 추가. 근거는 DESIGN.md. */
-/* 2026-11-21 개편(ui-ux-pro-max "다크 트레이딩 콘솔"): 기본은 어두운 남색 슬레이트, 밝은 화면은 같은 슬레이트 계열의 선택지.
-   accent(보라)·가격 방향(상승 빨강·하락 파랑)·상태색의 역할은 그대로. 대비 계산은 DESIGN.md. */
-/* 기본 테마. data-theme이 없을 때(스크립트가 돌기 전)도 어두운 화면이다. */
-:root, [data-theme="dark"] {
-  --canvas: #020617;
-  --surface: #0e1223;
-  --surface-raised: #161c30;
-  --surface-sunken: #060a18;
-  --surface-inverse: #f8fafc;
-  --ink: #f8fafc;
-  --ink-secondary: #cbd5e1;
-  --ink-muted: #94a3b8;
-  --ink-inverse: #0f172a;
-  --border: #64748b;
-  --divider: #1e293b;
-  --primary: #f8fafc;
-  --primary-hover: #e2e8f0;
-  --on-primary: #0f172a;
-  --secondary: #1e293b;
-  --secondary-hover: #273449;
-  --accent: #b3a6ff;
-  --accent-hover: #cbc2ff;
-  --on-accent: #020617;
-  --accent-subtle: #1e1b4b;
-  --focus: var(--accent);
-  --success: #5bcbd0;
-  --success-subtle: #0a2a2d;
-  --warning: #f0b450;
-  --warning-subtle: #2a1f0d;
-  --danger: #ff8f80;
-  --danger-hover: #ffaa9e;
-  --on-danger: #020617;
-  --danger-subtle: #2e1418;
-  --info: var(--accent);
-  --info-subtle: var(--accent-subtle);
-  --scrim: rgba(2, 6, 23, 0.72);
-  --data-1: var(--accent);
-  --data-2: #7c8aa3;
-  --data-3: #334155;
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(148, 163, 184, 0.06);
-  --shadow-2: 0 12px 32px -12px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(148, 163, 184, 0.08);
-  --shadow-3: 0 32px 80px -24px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(148, 163, 184, 0.1);
-  --up: #ff8a8a;
-  --up-solid: #e5484d;
-  --up-subtle: #341419;
-  --down: #8bb6ff;
-  --down-solid: #3b7bf0;
-  --down-subtle: #102349;
-}
-/* 밝은 화면(선택). :root와 특이도가 같아서 이 블록이 뒤에 와야 이긴다. */
-[data-theme="light"] {
-  --canvas: #f1f5f9;
+   2026-12-05 개편 "기보와 해설": 기보지 바탕 + 흰 판 + 돌 검정(메뉴 레일·주 버튼·검은 돌), 해설 청록(accent).
+   가격 방향(상승 빨강·하락 파랑)과 상태색의 역할은 그대로. 대비 계산과 이유는 DESIGN.md. */
+/* 밝은 화면(기보지). data-theme이 없을 때(스크립트가 돌기 전)도 이 값이다. */
+:root, [data-theme="light"] {
+  --canvas: #eef0ee;
   --surface: #ffffff;
   --surface-raised: #ffffff;
-  --surface-sunken: #e2e8f0;
-  --surface-inverse: #0f172a;
-  --ink: #0f172a;
-  --ink-secondary: #334155;
-  --ink-muted: #475569;
-  --ink-inverse: #f8fafc;
-  --border: #64748b;
-  --divider: #e2e8f0;
-  --primary: #0f172a;
-  --primary-hover: #1e293b;
+  --surface-sunken: #e3e6e4;
+  --surface-inverse: #111315;
+  --ink: #111315;
+  --ink-secondary: #3a3f44;
+  --ink-muted: #545a60;
+  --ink-inverse: #f4f5f4;
+  --border: #7a7f85;
+  --divider: #dde1de;
+  --primary: #111315;
+  --primary-hover: #2a2e32;
   --on-primary: #ffffff;
-  --secondary: #e2e8f0;
-  --secondary-hover: #cbd5e1;
-  --accent: #4b3bb0;
-  --accent-hover: #3a2d8f;
+  --secondary: #e3e6e4;
+  --secondary-hover: #d3d7d4;
+  --accent: #0f5e63;
+  --accent-hover: #0a4a4e;
   --on-accent: #ffffff;
-  --accent-subtle: #ecebfa;
+  --accent-subtle: #e2f0ef;
   --focus: var(--accent);
-  --success: #08676f;
-  --success-subtle: #e0f0f0;
+  --success: #2b6a2f;
+  --success-subtle: #e4f1e4;
   --warning: #875200;
   --warning-subtle: #faefd7;
   --danger: #b3261e;
@@ -82,13 +34,13 @@
   --danger-subtle: #fbe7e4;
   --info: var(--accent);
   --info-subtle: var(--accent-subtle);
-  --scrim: rgba(15, 23, 42, 0.48);
-  --data-1: var(--accent);
-  --data-2: #7c8aa3;
-  --data-3: #cbd5e1;
-  --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.04);
-  --shadow-2: 0 12px 32px -12px rgba(15, 23, 42, 0.2), 0 2px 6px rgba(15, 23, 42, 0.06);
-  --shadow-3: 0 32px 80px -24px rgba(15, 23, 42, 0.32), 0 4px 12px rgba(15, 23, 42, 0.08);
+  --scrim: rgba(17, 19, 21, 0.48);
+  --data-1: var(--ink);
+  --data-2: #6d737a;
+  --data-3: #c9cdd1;
+  --shadow-1: 0 1px 2px rgba(17, 19, 21, 0.06), 0 0 0 1px rgba(17, 19, 21, 0.04);
+  --shadow-2: 0 12px 32px -12px rgba(17, 19, 21, 0.2), 0 2px 6px rgba(17, 19, 21, 0.06);
+  --shadow-3: 0 32px 80px -24px rgba(17, 19, 21, 0.32), 0 4px 12px rgba(17, 19, 21, 0.08);
   /* AlphaPilot 추가 토큰 — 가격 방향(국내 관례: 상승 빨강, 하락 파랑). 항상 ▲▼ 부호와 함께 쓴다. */
   --up: #c2272b;
   --up-solid: #d9363a;
@@ -96,6 +48,64 @@
   --down: #1d58d0;
   --down-solid: #2f6fed;
   --down-subtle: #eaf1fe;
+  /* 기보: 메뉴 레일과 그 위 흰 알약(stone-white), 판 격자. 기보의 돌 자체는 ink·surface로 칠한다(ui.tsx Stone) */
+  --rail: #111315;
+  --on-rail: #c9cdd1;
+  --stone-white: #ffffff;
+  --stone-white-ink: #111315;
+  --grid-line: #e3e6e8;
+}
+/* 어두운 화면(밤 대국판). :root와 특이도가 같아서 이 블록이 뒤에 와야 이긴다. */
+[data-theme="dark"] {
+  --canvas: #0f1112;
+  --surface: #17191b;
+  --surface-raised: #1f2224;
+  --surface-sunken: #0a0b0c;
+  --surface-inverse: #f2f3f2;
+  --ink: #f2f3f2;
+  --ink-secondary: #c9cdd1;
+  --ink-muted: #9aa0a6;
+  --ink-inverse: #111315;
+  --border: #6e747a;
+  --divider: #2a2e31;
+  --primary: #f2f3f2;
+  --primary-hover: #d9dcd9;
+  --on-primary: #111315;
+  --secondary: #2a2e31;
+  --secondary-hover: #34383c;
+  --accent: #72c7c3;
+  --accent-hover: #93d8d4;
+  --on-accent: #0f1112;
+  --accent-subtle: #10302f;
+  --focus: var(--accent);
+  --success: #8fd49a;
+  --success-subtle: #13291a;
+  --warning: #f0b450;
+  --warning-subtle: #2a1f0d;
+  --danger: #ff8f80;
+  --danger-hover: #ffaa9e;
+  --on-danger: #0f1112;
+  --danger-subtle: #2e1418;
+  --info: var(--accent);
+  --info-subtle: var(--accent-subtle);
+  --scrim: rgba(0, 0, 0, 0.72);
+  --data-1: var(--ink);
+  --data-2: #8d949a;
+  --data-3: #3a3f44;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(242, 243, 242, 0.05);
+  --shadow-2: 0 12px 32px -12px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(242, 243, 242, 0.07);
+  --shadow-3: 0 32px 80px -24px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(242, 243, 242, 0.09);
+  --up: #ff8a8a;
+  --up-solid: #e5484d;
+  --up-subtle: #341419;
+  --down: #8bb6ff;
+  --down-solid: #3b7bf0;
+  --down-subtle: #102349;
+  --rail: #08090a;
+  --on-rail: #b3b8bd;
+  --stone-white: #f2f3f2;
+  --stone-white-ink: #111315;
+  --grid-line: #23272a;
 }
 :root {
   --space-1: 4px;

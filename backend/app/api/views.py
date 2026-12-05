@@ -20,6 +20,7 @@ from app.engine import repo
 from app.engine.service import FILL_SUMMARY, EngineError, EngineService
 from app.engine.settings import AUTOMATION_LABELS, ENV_LABELS
 from app.journal.ledger import KIND_LABELS, row_to_dict
+from app.regime.regime import DEFAULT_REGIME_PARAMS
 from app.store.db import AiUsageRow, BacktestRow, DecisionRow, EquityRow, IntentRow, TradeRow
 from app.techniques import registry
 
@@ -143,9 +144,14 @@ def dashboard(svc: EngineService) -> dict[str, Any]:
     for row in fresh:
         counts[row.kind] += 1
     regime = None
+    history: list[dict[str, Any]] = []
     if svc.market is not None and svc.regimes:
         t = svc.market.cal_index(as_of)
-        regime = svc.regimes[t if t is not None else -1].to_dict()
+        end = t if t is not None else len(svc.regimes) - 1
+        regime = svc.regimes[end].to_dict()
+        # 형세 판단의 최근 흐름: 기준일까지 20거래일 점수와 신규 매수 허용 여부
+        history = [{"day": r.day.isoformat(), "score": None if math.isnan(r.score) else round(r.score, 1), "allow_new_buys": r.allow_new_buys}
+                   for r in svc.regimes[max(0, end - 19): end + 1]]
     return {
         "as_of": as_of.isoformat(),
         "source_label": ENV_LABELS[st.env],
@@ -175,6 +181,9 @@ def dashboard(svc: EngineService) -> dict[str, Any]:
         "watch": positions,
         "curve": [{"d": c.d, "equity": round(c.equity), "benchmark": round(c.benchmark) if c.benchmark else None} for c in curve],
         "regime": regime,
+        "regime_history": history,
+        "regime_floor": DEFAULT_REGIME_PARAMS.buy_floor,
+        "funnel": landing_funnel(svc),
     }
 
 

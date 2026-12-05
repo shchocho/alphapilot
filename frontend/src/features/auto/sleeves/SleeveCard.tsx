@@ -96,7 +96,7 @@ export function SleeveCard({ sleeve, total }: { sleeve: SleeveView; total: numbe
       </section>
 
       {sleeve.pending.length > 0 && (
-        <section aria-label={`${sleeve.name} 대기 주문`} className="mt-4 rounded-md bg-accent-subtle p-3">
+        <section aria-label={`${sleeve.name} 대기 주문`} className="mt-4 rounded-md bg-surface-sunken p-3">
           <h3 className="text-body-sm font-bold text-ink">다음 거래일 시가에 가상 체결할 주문 {sleeve.pending.length}건</h3>
           <ul className="mt-1 space-y-1">
             {sleeve.pending.map((o) => (

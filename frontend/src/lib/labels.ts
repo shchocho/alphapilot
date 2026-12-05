@@ -2,7 +2,7 @@
 
 import type { Tone } from "@/components/ui";
 import { num } from "./format";
-import type { IntentCard, Plan, PositionRow } from "./types";
+import type { IntentCard, Plan, PositionRow, TechniqueMeta } from "./types";
 
 export const CONVICTION: Record<string, string> = { very_low: "매우 낮음", low: "낮음", medium: "보통", high: "높음", very_high: "매우 높음" };
 
@@ -15,7 +15,8 @@ export const TECH_STATE: Record<string, string> = {
   none: "해당 없음",
   insufficient: "자료 부족",
 };
-export const TECH_STATE_TONE: Record<string, Tone> = { actionable: "success", setup: "warning", extended: "neutral", none: "neutral", insufficient: "neutral" };
+// 기보의 돌과 같은 뜻: 조건 충족은 둘 수 있는 자리(검은 돌), 돌파 대기는 아직 빈 자리(교차점), 나머지는 두지 않는 자리(흰 돌)
+export const TECH_STATE_STONE: Record<string, "black" | "white" | "point"> = { actionable: "black", setup: "point", extended: "white", none: "white", insufficient: "white" };
 
 export const ACTION: Record<string, string> = { BUY: "매수", SELL: "매도", HOLD: "보류" };
 export const ACTION_TONE: Record<string, Tone> = { BUY: "up", SELL: "down", HOLD: "neutral" };
@@ -31,9 +32,9 @@ export const INTENT_STATUS: Record<string, string> = {
   skipped: "미체결",
 };
 export const INTENT_TONE: Record<string, Tone> = {
-  pending_approval: "accent",
+  pending_approval: "outline",
   notified: "neutral",
-  approved: "accent",
+  approved: "outline",
   rejected: "neutral",
   expired: "neutral",
   cancelled: "neutral",
@@ -97,7 +98,15 @@ export const GATE_RULE: Record<string, string> = {
 };
 export const GATE_TONE: Record<string, Tone> = { pass: "success", reduce: "warning", block: "danger", note: "neutral" };
 
-/** 장부 적요의 색: 계획은 보라, 보호 청산은 주의, 거부·차단·오류는 위험, 체결은 굵은 먹색. */
+/** 기보의 돌: 주문·돈이 움직인 기록은 검은 돌(한 일), 걸러지거나 막히거나 사라진 기록은 흰 돌(안 한 일), 나머지는 빈 교차점(기록만). */
+const BLACK_KINDS = new Set(["intent", "approve", "fill_buy", "fill_sell", "protective", "stop_raise", "gate_reduce"]);
+const WHITE_KINDS = new Set(["gate_block", "precheck", "reject", "expire", "skip", "screen_out", "breaker"]);
+export function stoneOf(kind: string): "black" | "white" | "point" {
+  return BLACK_KINDS.has(kind) ? "black" : WHITE_KINDS.has(kind) ? "white" : "point";
+}
+export const STONE_LABEL = { black: "한 일", white: "안 한 일", point: "기록" } as const;
+
+/** 장부 적요의 무게: 계획은 먹색, 수량 축소·보호 청산은 굵은 회색, 거부·차단·오류는 위험, 체결은 가장 굵은 먹색. */
 export function kindTone(kind: string): "plan" | "warn" | "danger" | "strong" | "plain" {
   if (kind === "intent" || kind === "approve") return "plan";
   if (kind === "protective" || kind === "gate_reduce" || kind === "stop_raise") return "warn";
@@ -157,4 +166,35 @@ export function exitPlanText(p: Pick<PositionRow, "target" | "exit_on_next_open"
   if (p.target) return `목표 ${num(p.target)}원`;
   if (p.exit_on_next_open) return "다음 거래일 시가에 청산";
   return p.trailing ? "목표가 없이 손절 가격을 따라 올림" : "목표가 없음";
+}
+
+/** 기법을 보유 기간으로 묶는다: 관문 · 며칠 · 몇 주 이상 · 참고. 묶음 이름은 기법 데이터의 holding 값에서 만든다. */
+export function horizonGroups(techniques: TechniqueMeta[]): { label: string; items: TechniqueMeta[] }[] {
+  const entries = techniques.filter((t) => t.kind === "entry");
+  const days = entries.filter((t) => /\d+일/.test(t.holding));
+  const longer = entries.filter((t) => !days.includes(t));
+  const nums = days.flatMap((t) => (t.holding.match(/\d+/g) ?? []).map(Number));
+  const [lo, hi] = [Math.min(...nums), Math.max(...nums)];
+  // 몇 주 이상 묶음은 가장 긴 표기("몇 주~몇 달")를 이름으로 쓴다
+  const widest = longer.map((t) => t.holding).sort((a, b) => b.length - a.length)[0];
+  const value = techniques.filter((t) => t.kind === "value");
+  return [
+    { label: "관문", items: techniques.filter((t) => t.kind === "gate") },
+    { label: `보유 ${lo === hi ? lo : `${lo}~${hi}`}일`, items: days },
+    { label: `보유 ${widest}`, items: longer },
+    { label: value[0]?.holding ?? "참고", items: value },
+  ].filter((g) => g.items.length > 0);
+}
+
+/**
+ * 기보의 한 줄을 내용과 해설로 나눈다. 엔진 문구는 "무엇: 왜" 또는 "무엇 · 덧붙임" 꼴이라 첫 구분자에서 자른다.
+ * 장후 심의(깔때기 숫자)와 체결(가격·손익이 본문)은 나누지 않는다.
+ */
+export function kiboNote(kind: string, text: string): { body: string; note: string } {
+  if (kind === "cycle" || kind === "fill_buy" || kind === "fill_sell" || kind === "protective") return { body: text, note: "" };
+  for (const sep of [": ", " · "]) {
+    const at = text.indexOf(sep);
+    if (at > 0) return { body: text.slice(0, at), note: text.slice(at + sep.length) };
+  }
+  return { body: text, note: "" };
 }

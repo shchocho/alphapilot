@@ -1,9 +1,9 @@
 /** 위원회 판단을 보여주는 공용 부품: 위원 의견, 기법 점검표, 최종 판단, 리스크 점검 단계. */
 
 import { Check, CircleAlert, X } from "lucide-react";
-import { Badge, DisclosureIcon, Notice, SUMMARY } from "@/components/ui";
+import { Badge, DisclosureIcon, Notice, StoneMark, SUMMARY } from "@/components/ui";
 import { dayLabel, labelOf, num, pct, signed } from "@/lib/format";
-import { ACTION, ACTION_TONE, checkValueText, CONVICTION, entryText, GATE_OUTCOME, GATE_RULE, GATE_TONE, INTENT_STATUS, INTENT_TONE, planText, STANCE, STANCE_TONE, TECH_STATE, TECH_STATE_TONE } from "@/lib/labels";
+import { ACTION, ACTION_TONE, checkValueText, CONVICTION, entryText, GATE_OUTCOME, GATE_RULE, GATE_TONE, INTENT_STATUS, INTENT_TONE, planText, STANCE, STANCE_TONE, TECH_STATE, TECH_STATE_STONE } from "@/lib/labels";
 import type { FinalDecision, Gate, IntentCard, Seat, TechniqueResult } from "@/lib/types";
 
 export function ActionBadge({ action, review = false }: { action: string; review?: boolean }) {
@@ -104,7 +104,7 @@ export function TechniqueChecks({ techniques }: { techniques: TechniqueResult[] 
                     조건 {passed}/{t.checks.length}
                   </>
                 )}
-                <Badge tone={TECH_STATE_TONE[t.state] ?? "neutral"}>{labelOf(TECH_STATE, t.state)}</Badge>
+                <StoneMark kind={TECH_STATE_STONE[t.state] ?? "white"}>{labelOf(TECH_STATE, t.state)}</StoneMark>
               </span>
             </summary>
             <div className="px-4 pb-3">
@@ -131,8 +131,8 @@ export function TechniqueChecks({ techniques }: { techniques: TechniqueResult[] 
                 </table>
               )}
               {t.plan && (
-                <p className="num mt-2 rounded-md border border-divider bg-accent-subtle px-3 py-2 text-body-sm text-ink">
-                  <span className="font-semibold text-accent">계획</span> {planText(t.plan)} · 손절 {num(t.plan.stop)}원{t.plan.target ? ` · 목표 ${num(t.plan.target)}원` : ""}
+                <p className="num mt-2 rounded-md border border-divider bg-surface-sunken px-3 py-2 text-body-sm text-ink">
+                  <span className="font-semibold text-ink">계획</span> {planText(t.plan)} · 손절 {num(t.plan.stop)}원{t.plan.target ? ` · 목표 ${num(t.plan.target)}원` : ""}
                   {t.plan.max_hold_days ? ` · 최대 ${t.plan.max_hold_days}거래일 보유` : ""}
                 </p>
               )}
@@ -195,9 +195,9 @@ export function FinalCard({ final }: { final: FinalDecision }) {
 /** 승인이 끝난(또는 지난) 주문 계획 한 줄 요약. 종목 상세와 판단 상세가 같이 쓴다. */
 export function IntentSummary({ intent, label, detail = false }: { intent: IntentCard; label: string; detail?: boolean }) {
   return (
-    <section className="rounded-lg border border-divider bg-accent-subtle p-4" aria-label={label}>
+    <section className="rounded-lg border border-divider bg-surface p-4" aria-label={label}>
       <p className="flex flex-wrap items-center gap-2 text-body-sm">
-        <Badge tone={INTENT_TONE[intent.status] ?? "accent"}>{labelOf(INTENT_STATUS, intent.status)}</Badge>
+        <Badge tone={INTENT_TONE[intent.status] ?? "outline"}>{labelOf(INTENT_STATUS, intent.status)}</Badge>
         <span className="num font-semibold text-ink">
           {intent.side === "buy" ? "매수" : "매도"} 계획 {num(intent.qty)}주 · {dayLabel(intent.trade_date)}
         </span>

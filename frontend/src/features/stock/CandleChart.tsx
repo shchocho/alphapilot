@@ -1,8 +1,9 @@
-/** 일봉 차트(lightweight-charts). 상승 봉은 빨강, 하락 봉은 파랑. 계획 가격은 보라 점선, 손절은 위험색 점선으로 긋는다. */
+/** 일봉 차트(lightweight-charts). 상승 봉은 빨강, 하락 봉은 파랑. 계획·목표 가격은 먹색 점선, 손절은 위험색 점선으로 긋는다.
+ *  체결은 기보처럼 번호 돌로 찍는다: 매수는 봉 아래, 매도는 봉 위, 번호는 이 종목에서 둔 차례다(매수·매도는 범례가 말한다). */
 
-import { CandlestickSeries, ColorType, createChart, HistogramSeries, LineSeries, LineStyle, type IChartApi, type Time } from "lightweight-charts";
+import { CandlestickSeries, ColorType, createChart, createSeriesMarkers, HistogramSeries, LineSeries, LineStyle, type IChartApi, type Time } from "lightweight-charts";
 import { useEffect, useRef, useState } from "react";
-import { Delta } from "@/components/ui";
+import { cx, Delta, Stone } from "@/components/ui";
 import { dayDots, num, pct } from "@/lib/format";
 import { cssVar, useThemeVersion } from "@/lib/theme";
 import { isHalted, readout, type Bar } from "./candle";
@@ -15,8 +16,15 @@ export interface PriceLine {
   tone: "plan" | "danger" | "ok" | "ink";
 }
 
+/** 체결 한 건. 날짜 순서대로 넘긴다. */
+export interface Move {
+  d: string;
+  side: "buy" | "sell";
+}
+
 interface Props {
   bars: Bar[];
+  moves?: Move[];
   overlays: { sma20: (number | null)[]; sma50: (number | null)[]; sma200: (number | null)[] };
   lines?: PriceLine[];
   height?: number;
@@ -26,12 +34,14 @@ interface Props {
 const MA = [
   { key: "sma20", name: "20일선", token: "--data-1" },
   { key: "sma50", name: "50일선", token: "--ink-muted" },
-  { key: "sma200", name: "200일선", token: "--data-2" },
+  // 세 이동평균이 모두 회색 계열이라 200일선은 점선으로 구별한다
+  { key: "sma200", name: "200일선", token: "--data-2", dashed: true },
 ] as const;
 
-const LINE_TOKEN: Record<PriceLine["tone"], string> = { plan: "--accent", danger: "--danger", ok: "--success", ink: "--ink-muted" };
+// 가격선은 이름표가 뜻을 말한다: 계획·목표는 먹색, 손절만 위험색(청록은 해설, 초록은 쓰지 않는다)
+const LINE_TOKEN: Record<PriceLine["tone"], string> = { plan: "--ink", danger: "--danger", ok: "--ink-secondary", ink: "--ink-muted" };
 
-export function CandleChart({ bars, overlays, lines = [], height = 400, label }: Props) {
+export function CandleChart({ bars, overlays, lines = [], moves = [], height = 400, label }: Props) {
   const ref = useRef<HTMLDivElement | null>(null);
   const theme = useThemeVersion();
   /** 십자선이 가리키는 봉의 위치. 없으면 마지막 봉을 읽는다. */
@@ -63,14 +73,22 @@ export function CandleChart({ bars, overlays, lines = [], height = 400, label }:
     volume.setData(bars.map((b, i) => ({ time: b.d as Time, value: b.v, color: `${i > 0 && b.c < bars[i - 1].c ? down : up}59` })));
 
     for (const ma of MA) {
-      const series = chart.addSeries(LineSeries, { color: cssVar(ma.token), lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+      const series = chart.addSeries(LineSeries, { color: cssVar(ma.token), lineWidth: 2, lineStyle: "dashed" in ma ? LineStyle.Dashed : LineStyle.Solid, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
       series.setData(bars.flatMap((b, i) => (overlays[ma.key][i] === null || overlays[ma.key][i] === undefined ? [] : [{ time: b.d as Time, value: overlays[ma.key][i] as number }])));
     }
     const last = bars[bars.length - 1];
-    candles.createPriceLine({ price: last.c, color: cssVar("--ink-muted"), lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: true, title: "" });
+    // 종가는 머리와 읽기 줄에 있으므로 축 글자를 달지 않는다(달면 축 눈금 글자를 반쯤 가린다)
+    candles.createPriceLine({ price: last.c, color: cssVar("--ink-muted"), lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: "" });
     for (const line of lines) {
       candles.createPriceLine({ price: line.price, color: cssVar(LINE_TOKEN[line.tone]), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: line.title });
     }
+
+    // 차트 범위 안의 체결만 돌로 찍는다(번호는 범위 밖 체결까지 센 차례 그대로)
+    const first = bars[0].d;
+    const stones = moves.flatMap((m, i) =>
+      m.d < first ? [] : [{ time: m.d as Time, position: m.side === "buy" ? ("belowBar" as const) : ("aboveBar" as const), shape: "circle" as const, color: cssVar("--ink"), text: String(i + 1) }],
+    );
+    if (stones.length > 0) createSeriesMarkers(candles, stones);
 
     const byDay = new Map(bars.map((b, i) => [b.d, i]));
     chart.subscribeCrosshairMove((param) => {
@@ -82,7 +100,7 @@ export function CandleChart({ bars, overlays, lines = [], height = 400, label }:
     return () => chart.remove();
     // lines는 내용이 같으면 다시 그릴 필요가 없어 글자열로 비교한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bars, overlays, theme, JSON.stringify(lines)]);
+  }, [bars, overlays, theme, JSON.stringify(lines), JSON.stringify(moves)]);
 
   return (
     <figure className="m-0">
@@ -105,11 +123,17 @@ export function CandleChart({ bars, overlays, lines = [], height = 400, label }:
         <span className="flex flex-wrap gap-x-3">
           {MA.map((ma) => (
             <span key={ma.key} className="flex items-center gap-2">
-              <span aria-hidden className="inline-block h-0.5 w-4" style={{ background: `var(${ma.token})` }} />
+              <span aria-hidden className={cx("inline-block w-4", "dashed" in ma ? "border-t-2 border-dashed" : "h-0.5")} style={"dashed" in ma ? { borderColor: `var(${ma.token})` } : { background: `var(${ma.token})` }} />
               {ma.name}
               {shown && <span className="text-ink">{shown.sma[ma.key] === null ? "–" : num(shown.sma[ma.key])}</span>}
             </span>
           ))}
+          {moves.some((m) => m.d >= (bars[0]?.d ?? "")) && (
+            <span className="flex items-center gap-1.5">
+              <Stone kind="black" size="xs" />
+              체결 차례(봉 아래 매수 · 위 매도)
+            </span>
+          )}
         </span>
       </figcaption>
       <div ref={ref} role="img" aria-label={label} style={{ height }} />

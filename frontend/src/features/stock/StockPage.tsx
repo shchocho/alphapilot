@@ -3,7 +3,7 @@
 import { ArrowRight, ChevronLeft } from "lucide-react";
 import { useMemo } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { cx, Delta, Empty, ErrorState, Panel, SkeletonRows, Stat, TD, TDR, TH, THR } from "@/components/ui";
+import { cx, Delta, Empty, ErrorState, Panel, SkeletonRows, Stat, Stone, TD, TDR, TH, THR } from "@/components/ui";
 import { errorMessage } from "@/lib/api";
 import { dayDots, dayLabel, labelOf, num, pct, signed, wonShort, wonSigned } from "@/lib/format";
 import { CONVICTION, DATA_SOURCE, EXIT_RULE, exitPlanText, heldText } from "@/lib/labels";
@@ -27,6 +27,13 @@ function StockView({ s }: { s: StockDetail }) {
   const pending = s.intents.filter((intent) => intent.status === "pending_approval");
   const now = s.live ?? { price: s.close, change: s.change, change_pct: s.change_pct };
   const actionable = s.techniques.find((t) => t.passed && t.plan);
+  // 체결 수순: 날짜 오름차순 번호(차트 표시와 표의 돌 번호가 같아야 한다)
+  const ordered = useMemo(
+    () => [...s.trades].sort((a, b) => a.day.localeCompare(b.day) || a.id - b.id),
+    [s.trades],
+  );
+  const moves = ordered.map((t) => ({ d: t.day, side: t.side }));
+  const order = new Map(ordered.map((t, i) => [t.id, i + 1]));
   const lines = useMemo<PriceLine[]>(() => {
     if (s.position) {
       const out: PriceLine[] = [
@@ -90,6 +97,7 @@ function StockView({ s }: { s: StockDetail }) {
               bars={s.bars}
               overlays={s.overlays}
               lines={lines}
+              moves={moves}
               label={`${s.name} 일봉 차트. 최근 ${s.bars.length}거래일, ${dayDots(s.as_of)} 종가 ${num(s.close)}원. 52주 최고 ${num(s.stats.hi252)}원, 최저 ${num(s.stats.lo252)}원.`}
             />
             <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-divider pt-3 sm:grid-cols-3 lg:grid-cols-6">
@@ -120,6 +128,9 @@ function StockView({ s }: { s: StockDetail }) {
                 <thead>
                   <tr>
                     <th scope="col" className={TH}>
+                      수
+                    </th>
+                    <th scope="col" className={TH}>
                       날짜
                     </th>
                     <th scope="col" className={TH}>
@@ -139,6 +150,9 @@ function StockView({ s }: { s: StockDetail }) {
                 <tbody>
                   {s.trades.map((t) => (
                     <tr key={t.id}>
+                      <td className={TD}>
+                        <Stone kind="black" size="sm" n={order.get(t.id)} label={`${order.get(t.id)}번째 체결`} />
+                      </td>
                       <td className={cx(TD, "num")}>{dayDots(t.day)}</td>
                       <td className={TD}>{t.reason_label ?? (t.side === "buy" ? "매수" : "매도")}</td>
                       <td className={TDR}>{num(t.qty)}</td>
