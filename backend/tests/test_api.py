@@ -541,7 +541,8 @@ def test_backtest_runs_and_is_stored(running, ctx):
 def test_settings_and_sim_reset(running, ctx):
     client, service, _ = ctx
     data = client.get("/api/settings").json()
-    assert data["engine"]["env"] == "sim" and data["broker"]["runner_available"] is False
+    assert data["engine"]["env"] == "sim" and data["broker"]["runner_available"] is True
+    assert data["broker"]["mock"]["runner_available"] is True and data["broker"]["live"]["runner_available"] is False
     assert [o["value"] for o in data["options"]["automation"]] == [0, 1, 2, 3]
     assert running.put("/api/settings/engine", {"ai_model": "gpt-9"}).status_code == 422
     assert running.post("/api/settings/sim-reset", {"initial_cash": 50_000_000}).status_code == 200

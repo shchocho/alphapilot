@@ -420,9 +420,10 @@ def settings_view(svc: EngineService) -> dict[str, Any]:
         },
         "ai": {"configured": cfg.has_anthropic_key, "usage": [{"day": d, "cost_usd": round(float(c or 0), 4), "calls": int(n)} for d, c, n in usage]},
         "broker": {
-            "mock": {"configured": cfg.has_kiwoom_keys("mock"), "base_url": KIWOOM_BASE_URL["mock"]},
-            "live": {"configured": cfg.has_kiwoom_keys("live"), "base_url": KIWOOM_BASE_URL["live"], "allowed_by_server": cfg.allow_live_trading},
-            "runner_available": svc.live_runner_available,
+            "mock": {"configured": cfg.has_kiwoom_keys("mock"), "base_url": KIWOOM_BASE_URL["mock"], "runner_available": svc.runner_available("mock")},
+            "live": {"configured": cfg.has_kiwoom_keys("live"), "base_url": KIWOOM_BASE_URL["live"], "allowed_by_server": cfg.allow_live_trading,
+                     "runner_available": svc.runner_available("live")},
+            "runner_available": svc.runner_available("mock"),  # 예전 화면용: 모의투자 주문 실행기가 열렸는지
         },
         "data": {"source": svc.provider.name, "day": svc.market.last_day().isoformat() if svc.market else None,
                  "stocks": len(svc.market.stocks) if svc.market else 0, "refreshed_at": svc.data_refreshed_at},

@@ -32,23 +32,53 @@ class DayResult:
     skipped: list[tuple[Intent, str]] = field(default_factory=list)  # (계획, 미체결 사유)
 
 
-def _sell(portfolio: Portfolio, pos: Position, raw_price: float, day: date, reason: str, costs: CostModel,
-          intent_id: str | None = None) -> Fill:
-    price = costs.sell_fill_price(raw_price)
-    amount = price * pos.qty
+def book_sell(portfolio: Portfolio, pos: Position, qty: int, price: int, day: date, reason: str, costs: CostModel,
+              intent_id: str | None = None) -> Fill:
+    """보유 종목 qty주를 price에 판 것으로 장부에 적는다. 다 팔면 보유에서 뺀다. 키움 주문 실행기도 이 함수로 적는다."""
+    amount = price * qty
     fee, tax = costs.fees("sell", amount)
-    pnl = int(round(amount - fee - tax - pos.avg_price * pos.qty))
-    cost_basis = pos.avg_price * pos.qty
+    cost_basis = pos.avg_price * qty
+    pnl = int(round(amount - fee - tax - cost_basis))
     # 보유 거래일: 산 날 판 경우 0, 다음 거래일에 팔면 1. days_held는 산 다음 날부터 장 마감마다 1씩 늘므로 파는 날 몫을 더한다.
     hold_days = pos.days_held + (1 if day > pos.opened_on else 0)
     fill = Fill(
-        day=day, code=pos.code, name=pos.name, side="sell", qty=pos.qty, price=price, fee=fee, tax=tax,
+        day=day, code=pos.code, name=pos.name, side="sell", qty=qty, price=price, fee=fee, tax=tax,
         reason=reason, chain_id=pos.chain_id, intent_id=intent_id, technique=pos.technique, pnl=pnl,
         pnl_pct=(pnl / cost_basis) if cost_basis > 0 else 0.0, hold_days=hold_days,
     )
     portfolio.cash += amount - fee - tax
-    del portfolio.positions[pos.code]
+    pos.qty -= qty
+    if pos.qty <= 0:
+        del portfolio.positions[pos.code]
     return fill
+
+
+def book_buy(portfolio: Portfolio, intent: Intent, qty: int, price: int, day: date, reason: str, costs: CostModel,
+             stop: int) -> Fill:
+    """intent 종목 qty주를 price에 산 것으로 장부에 적는다. 같은 계획으로 먼저 산 몫(부분 체결)이 있으면 평균 단가로 합친다."""
+    amount = price * qty
+    fee, _ = costs.fees("buy", amount)
+    portfolio.cash -= amount + fee
+    pos = portfolio.positions.get(intent.code)
+    if pos is not None:
+        pos.avg_price = (pos.avg_price * pos.qty + amount + fee) / (pos.qty + qty)
+        pos.qty += qty
+        pos.entry_risk = max(0.0, pos.avg_price - pos.stop)
+    else:
+        avg = (amount + fee) / qty  # 수수료를 포함한 취득 단가
+        portfolio.positions[intent.code] = Position(
+            code=intent.code, name=intent.name, qty=qty, avg_price=avg, opened_on=day, technique=intent.technique,
+            stop=stop, entry_risk=max(0.0, avg - stop), sector=intent.sector, target=intent.target,
+            trail_mult=intent.trail_mult, highest_close=float(price), exit_on_next_open=intent.exit_on_next_open,
+            max_hold_days=intent.max_hold_days, exit_rule=intent.exit_rule, chain_id=intent.chain_id,
+        )
+    return Fill(day=day, code=intent.code, name=intent.name, side="buy", qty=qty, price=price, fee=fee, tax=0,
+                reason=reason, chain_id=intent.chain_id, intent_id=intent.id, technique=intent.technique)
+
+
+def _sell(portfolio: Portfolio, pos: Position, raw_price: float, day: date, reason: str, costs: CostModel,
+          intent_id: str | None = None) -> Fill:
+    return book_sell(portfolio, pos, pos.qty, costs.sell_fill_price(raw_price), day, reason, costs, intent_id)
 
 
 def _buy(portfolio: Portfolio, intent: Intent, raw_price: float, day: date, reason: str, costs: CostModel,
@@ -57,26 +87,10 @@ def _buy(portfolio: Portfolio, intent: Intent, raw_price: float, day: date, reas
     price = costs.buy_fill_price(raw_price)
     if price <= stop:
         return None, "체결가가 손절가 이하입니다"
-    qty = intent.qty
-    per_share = price * (1 + costs.commission_rate)
-    affordable = int(portfolio.cash // per_share)
-    if affordable < qty:
-        qty = affordable
+    qty = min(intent.qty, int(portfolio.cash // (price * (1 + costs.commission_rate))))
     if qty < 1:
         return None, "현금이 모자랍니다"
-    amount = price * qty
-    fee, _ = costs.fees("buy", amount)
-    portfolio.cash -= amount + fee
-    avg = (amount + fee) / qty  # 수수료를 포함한 취득 단가
-    portfolio.positions[intent.code] = Position(
-        code=intent.code, name=intent.name, qty=qty, avg_price=avg, opened_on=day, technique=intent.technique,
-        stop=stop, entry_risk=max(0.0, avg - stop), sector=intent.sector, target=intent.target,
-        trail_mult=intent.trail_mult, highest_close=float(price), exit_on_next_open=intent.exit_on_next_open,
-        max_hold_days=intent.max_hold_days, exit_rule=intent.exit_rule, chain_id=intent.chain_id,
-    )
-    fill = Fill(day=day, code=intent.code, name=intent.name, side="buy", qty=qty, price=price, fee=fee, tax=0,
-                reason=reason, chain_id=intent.chain_id, intent_id=intent.id, technique=intent.technique)
-    return fill, ""
+    return book_buy(portfolio, intent, qty, price, day, reason, costs, stop), ""
 
 
 def breakout_levels(intent: Intent, day_open: float) -> tuple[int, int, int | None]:
