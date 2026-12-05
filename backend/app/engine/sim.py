@@ -5,6 +5,10 @@
 - 같은 날 손절과 익절이 모두 닿으면 손절 먼저
 - 돌파 진입한 날의 손절은 종가가 손절가 이하일 때만 종가에 체결(저가가 진입 전일 수 있으므로)
 - 매수는 호가단위 올림 + 슬리피지, 매도는 내림 − 슬리피지
+
+돌파형 매수는 그 주문을 장중에 정각 확인(EngineService.watch_breakouts)했으면 그 기록으로 판정한다:
+10~15시 정각에 기준가 위였던 주문만 확인 15분 뒤 현재가에 산다(가짜 돌파 거르기, docs/research/08 7절).
+확인한 적이 없는 주문(백테스트·지난 구간 재생·서버가 장중에 꺼진 날)은 일봉 규칙(기준가에 닿으면 체결)을 쓴다.
 """
 
 from __future__ import annotations
@@ -70,6 +74,14 @@ def _buy(portfolio: Portfolio, intent: Intent, raw_price: float, day: date, reas
     fill = Fill(day=day, code=intent.code, name=intent.name, side="buy", qty=qty, price=price, fee=fee, tax=0,
                 reason=reason, chain_id=intent.chain_id, intent_id=intent.id, technique=intent.technique)
     return fill, ""
+
+
+def breakout_levels(intent: Intent, day_open: float) -> tuple[int, int, int | None]:
+    """돌파 진입의 (기준가, 손절가, 추격 한도). 변동성 돌파는 그날 시가로 기준가를 정한다."""
+    if intent.entry_type == "vb":
+        trigger = round_up_tick(day_open + (intent.vb_k or 0.5) * (intent.vb_range or 0.0))
+        return trigger, round_down_tick(trigger - (intent.vb_range or 0.0)), None
+    return intent.trigger or 0, intent.stop or 0, intent.chase_limit
 
 
 def execute_day(day: date, portfolio: Portfolio, intents: list[Intent], bars: dict[str, DayBar], costs: CostModel) -> DayResult:
@@ -158,20 +170,19 @@ def execute_day(day: date, portfolio: Portfolio, intents: list[Intent], bars: di
         if intent.code in portfolio.positions:
             skip(intent, "이미 보유 중입니다")
             continue
-        if intent.entry_type == "vb":
-            trigger = round_up_tick(bar.open + (intent.vb_k or 0.5) * (intent.vb_range or 0.0))
-            stop = round_down_tick(trigger - (intent.vb_range or 0.0))
-            chase = None
-            reason = "entry_vb"
-        else:
-            trigger = intent.trigger or 0
-            stop = intent.stop or 0
-            chase = intent.chase_limit
-            reason = "entry_trigger"
+        trigger, stop, chase = breakout_levels(intent, bar.open)
+        reason = "entry_vb" if intent.entry_type == "vb" else "entry_trigger"
         if trigger <= 0:
             skip(intent, "돌파 기준가가 없습니다")
             continue
-        if bar.open >= trigger:
+        if intent.confirmed_at is not None or intent.checked_hours:
+            if intent.confirmed_at is None:
+                hours = "·".join(str(h) for h in sorted(intent.checked_hours))
+                skip(intent, f"정각 확인({hours}시)에서 기준가 {trigger:,}원 위인 적이 없었습니다")
+                continue
+            # 확인은 했는데 15분 뒤 현재가를 못 받았으면(장 막판 확인·시세 오류) 종가에 산 것으로 본다
+            raw = intent.fill_price if intent.fill_price is not None else bar.close
+        elif bar.open >= trigger:
             if chase is not None and bar.open > chase:
                 skip(intent, f"시가 {bar.open:,.0f}원이 추격 한도 {chase:,.0f}원을 넘었습니다")
                 continue

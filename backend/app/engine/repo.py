@@ -108,6 +108,12 @@ def sync_intent_status(s: Session, intent: Intent) -> None:
     row.body = json.dumps(body, ensure_ascii=False, default=str)
 
 
+def update_intent_body(s: Session, row: IntentRow, **changes: Any) -> None:
+    body = json.loads(row.body)
+    body.update(changes)
+    row.body = json.dumps(body, ensure_ascii=False, default=str)
+
+
 def intents_for(s: Session, env: str, *, trade_date: date | None = None, statuses: tuple[str, ...] | None = None) -> list[IntentRow]:
     stmt = select(IntentRow).where(IntentRow.env == env)
     if trade_date is not None:

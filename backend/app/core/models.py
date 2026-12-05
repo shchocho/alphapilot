@@ -231,6 +231,10 @@ class Intent:
     sector: str = ""
     decision_id: str | None = None
     note: str = ""
+    # 돌파형의 장중 정각 확인(EngineService.watch_breakouts). 둘 다 비어 있으면 장 마감 뒤 일봉 규칙으로 체결한다
+    checked_hours: list[int] = field(default_factory=list)  # 확인했지만 기준가 아래였던 정각(시)
+    confirmed_at: str | None = None  # 기준가 위였던 시각(ISO, 분)
+    fill_price: float | None = None  # 확인 15분 뒤 현재가. 장 마감 뒤 이 가격에 체결한다
 
 
 @dataclass(slots=True)

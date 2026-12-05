@@ -109,11 +109,12 @@ export function kindTone(kind: string): "plan" | "warn" | "danger" | "strong" | 
 /** 주문 계획이 언제 어떤 가격으로 나가는지 한 줄로 설명한다. */
 export function entryText(card: Pick<IntentCard, "side" | "entry_type" | "trigger" | "chase_limit">): string {
   if (card.side === "sell") return "다음 거래일 시가에 매도";
+  // 돌파형은 10~15시 정각에 기준가 위인지 확인하고 15분 뒤에 산다(backend EngineService.watch_breakouts)
   if (card.entry_type === "trigger" && card.trigger) {
-    return `장중 ${num(card.trigger)}원을 넘으면 매수${card.chase_limit ? ` (${num(card.chase_limit)}원 위로는 따라 사지 않음)` : ""}`;
+    return `10~15시 정각에 ${num(card.trigger)}원 위면 15분 뒤 매수${card.chase_limit ? ` (${num(card.chase_limit)}원 위로는 따라 사지 않음)` : ""}`;
   }
-  if (card.entry_type === "vb" && card.trigger) return `장중 ${num(card.trigger)}원을 넘으면 매수하고 다음 날 시가에 청산`;
-  if (card.entry_type === "vb") return "장중 변동성 돌파 가격을 넘으면 매수하고 다음 날 시가에 청산";
+  if (card.entry_type === "vb" && card.trigger) return `10~15시 정각에 ${num(card.trigger)}원 위면 15분 뒤 매수하고 다음 날 시가에 청산`;
+  if (card.entry_type === "vb") return "10~15시 정각에 변동성 돌파 가격 위면 15분 뒤 매수하고 다음 날 시가에 청산";
   return "다음 거래일 시가에 매수";
 }
 

@@ -11,7 +11,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -41,7 +41,7 @@ from app.engine.core import (
     rules_decisions,
 )
 from app.engine.settings import AUTOMATION_LABELS, ENV_LABELS, STATE_LABELS, EngineSettings, KVStore
-from app.engine.sim import end_of_day, execute_day
+from app.engine.sim import breakout_levels, end_of_day, execute_day
 from app.indicators.features import Market, build_market
 from app.journal.ledger import Ledger
 from app.regime.regime import RegimeState, compute_regime
@@ -60,6 +60,10 @@ LEDGER_EPOCH_KEY = "ledger_epoch:sim"
 # 시뮬레이션이 최신 일봉까지 따라온 마지막 날. 서버가 멈췄다 켜졌을 때 '따라가던 중'이었는지(밀린 날을 자동으로 처리할지) 가른다.
 CAUGHT_UP_KEY = "sim_caught_up_day"
 PROTECTIVE_REASONS = frozenset({"stop", "trail_stop", "target", "next_open_exit", "time_exit"})
+# 돌파형 매수의 정각 확인(watch_breakouts): 10~15시 정각에 기준가 위면 15분 뒤 현재가에 산다
+BREAKOUT_HOURS = range(10, 16)
+BREAKOUT_FILL_DELAY = timedelta(minutes=15)
+BREAKOUT_LAST_CHECK = time(15, 5)  # 이보다 늦으면 15분 뒤가 동시호가(15:20)를 넘으므로 그 정각 확인은 건너뛴다
 
 
 class EngineError(RuntimeError):
@@ -142,7 +146,7 @@ class EngineService:
         self.busy: str = ""
         self.last_error: str = ""
         self.data_refreshed_at: str | None = None
-        # 장중 현재가: 화면 표시용으로 메모리에만 둔다. 일봉 DB와 매매 판단에는 쓰지 않는다
+        # 장중 현재가: 메모리에만 둔다. 화면 표시와 돌파형 매수의 정각 확인(watch_breakouts)에만 쓴다
         self.quotes: dict[str, Quote] = {}
         self.quotes_at: datetime | None = None
         # 내 종목 운용(app/sleeves). SleeveService가 붙으면 채운다: 일봉 갱신에 더할 종목, 장 마감 뒤 심의
@@ -250,6 +254,46 @@ class EngineService:
         if self.market is not None and self.market.last_day() >= self.quotes_at.date():
             return {}
         return self.quotes
+
+    def watch_breakouts(self) -> int:
+        """돌파형 매수의 정각 확인(가상 계좌). 현재가를 받을 때마다 부른다. 반환: 새로 확인하거나 체결가를 적은 건수.
+
+        - 10~15시 정각 뒤 처음 받은 현재가로 오늘 승인된 돌파 주문을 본다. 기준가 이상이고 추격 한도 안이면 확인 시각을,
+          아니면 확인한 정각(시)을 주문에 적는다.
+        - 확인 15분 뒤 받은 현재가를 체결가로 적는다. 체결 자체는 장 마감 뒤 sim.execute_day가 이 기록으로 한다.
+        - 한 번도 확인하지 못한 주문(서버가 장중에 꺼졌거나 현재가를 못 받음)은 일봉 규칙으로 체결한다.
+        """
+        quotes, at = self.live_quotes(), self.quotes_at
+        if self.settings().env != "sim" or not quotes or at is None:
+            return 0
+        on_the_hour = at.hour in BREAKOUT_HOURS and at.time() <= BREAKOUT_LAST_CHECK
+        events: list[Event] = []
+        with self.sf() as s, s.begin():
+            for row in repo.intents_for(s, "sim", trade_date=at.date(), statuses=("approved",)):
+                intent = repo.row_to_intent(row)
+                quote = quotes.get(intent.code)
+                if intent.side != "buy" or intent.entry_type not in ("trigger", "vb") or quote is None:
+                    continue
+                if intent.confirmed_at is None:
+                    if not on_the_hour or at.hour in intent.checked_hours:
+                        continue
+                    trigger, _, chase = breakout_levels(intent, quote.open)
+                    if trigger <= 0 or quote.price < trigger or (chase is not None and quote.price > chase):
+                        repo.update_intent_body(s, row, checked_hours=[*intent.checked_hours, at.hour])
+                        continue
+                    note = f"{at:%H:%M} 돌파 확인: 현재가 {quote.price:,}원 ≥ 기준가 {trigger:,}원. 15분 뒤 가격에 삽니다"
+                    repo.update_intent_body(s, row, confirmed_at=at.isoformat(timespec="minutes"), note=note)
+                elif intent.fill_price is None and at >= datetime.fromisoformat(intent.confirmed_at) + BREAKOUT_FILL_DELAY:
+                    note = f"{datetime.fromisoformat(intent.confirmed_at):%H:%M} 돌파 확인 → {at:%H:%M} 현재가 {quote.price:,}원. 장 마감 뒤 이 가격으로 체결합니다"
+                    repo.update_intent_body(s, row, fill_price=float(quote.price), note=note)
+                else:
+                    continue
+                events.append(Event("intent", note, intent.code, intent.name, intent.chain_id, qty=intent.qty))
+        for event in events:
+            self.log_event("sim", event, day=at.date())
+        if events:
+            self.bus.publish("status")
+        return len(events)
 
     def prefilter(self, cfg: EngineConfig) -> EntryPrefilter:
         assert self.market is not None
@@ -523,6 +567,7 @@ class EngineService:
                     bars[code] = feat.bar(i)
             cash = portfolio.cash
             if not first:
+                confirmed = {it.id: it.confirmed_at for it in intents if it.confirmed_at}
                 day_result = execute_day(day, portfolio, intents, bars, cfg.costs)
                 for fill in day_result.fills:
                     repo.save_fill(s, env, fill)
@@ -530,6 +575,9 @@ class EngineService:
                     if fill.side == "buy":
                         cash -= fill.amount + fill.fee
                         text = f"{FILL_SUMMARY.get(fill.reason, fill.reason)} · {fill.price:,}원"
+                        if fill.reason in ("entry_trigger", "entry_vb"):
+                            when = confirmed.get(fill.intent_id or "")
+                            text += f" · {datetime.fromisoformat(when):%H:%M} 정각 확인 15분 뒤" if when else " · 장중 확인 기록이 없어 일봉으로 판정"
                         events.append((Event("fill_buy", text, fill.code, fill.name, fill.chain_id, qty=fill.qty, amount=fill.amount,
                                              payload={"reason": fill.reason, "fee": fill.fee, "technique": fill.technique}), cash))
                     else:

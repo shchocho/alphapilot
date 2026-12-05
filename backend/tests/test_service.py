@@ -13,7 +13,7 @@ from app.committee.llm import LlmError, LlmResult, LlmUsage
 from app.config import Settings
 from app.core import clock
 from app.core.clock import kst
-from app.core.models import Fill
+from app.core.models import Fill, Intent
 from app.data.sample import SampleProvider
 from app.data.universe import load_universe
 from app.engine import repo
@@ -446,15 +446,18 @@ async def test_scheduler_refreshes_quotes_every_few_minutes_only_while_the_marke
         return 0
 
     svc.refresh_quotes = fake_quotes  # type: ignore[method-assign]
+    svc.watch_breakouts = lambda: calls.append("watch")  # type: ignore[method-assign]
     scheduler = Scheduler(svc)
     await scheduler.tick(kst(2026, 11, 13, 8, 59))  # 장 시작 전
     await scheduler.tick(kst(2026, 11, 13, 9, 0))
     await scheduler.tick(kst(2026, 11, 13, 9, 3))  # 아직 5분이 안 됐다
-    await scheduler.tick(kst(2026, 11, 13, 9, 5))
+    await scheduler.tick(kst(2026, 11, 13, 9, 57))
+    await scheduler.tick(kst(2026, 11, 13, 10, 0))  # 정각이 지나면 5분을 채우지 않아도 받는다(돌파 정각 확인)
+    await scheduler.tick(kst(2026, 11, 13, 10, 2))
     await scheduler.tick(kst(2026, 11, 13, 15, 31))  # 장 마감 뒤
     await scheduler.tick(kst(2026, 11, 14, 10, 0))  # 토요일
-    assert calls == ["quotes", "quotes"]
-    del svc.refresh_quotes
+    assert calls == ["quotes", "watch"] * 3  # 받을 때마다 돌파를 확인한다
+    del svc.refresh_quotes, svc.watch_breakouts
 
 
 async def test_a_failed_quote_refresh_is_logged_once_a_day_and_does_not_break_the_tick(svc):
@@ -494,6 +497,78 @@ async def test_live_quotes_are_shown_only_on_the_day_they_came_and_until_that_da
     monkeypatch.setattr(clock, "now_kst", lambda: kst(END.year, END.month, END.day, 15, 0))  # 그날 일봉이 이미 있는 날
     assert await svc.refresh_quotes() == 1
     assert svc.live_quotes() == {} and views.stock_detail(svc, code)["live"] is None
+
+
+def _breakout(code: str, day: date, *, status: str = "approved", trigger: int = 50_000, chase: int | None = 51_500,
+              stop: int | None = None, **kw) -> Intent:
+    return Intent(id=f"b-{code}-{status}", chain_id=f"c-{code}", created_on=day - timedelta(days=3), trade_date=day, code=code,
+                  name=f"종목{code}", side="buy", qty=1, entry_type="trigger", status=status, technique="turtle",
+                  est_price=float(trigger), trigger=trigger, chase_limit=chase, stop=trigger - 3_000 if stop is None else stop, **kw)
+
+
+async def test_breakouts_are_confirmed_on_the_hour_and_priced_fifteen_minutes_later(svc, monkeypatch):
+    day = date(2026, 11, 16)  # 마지막 일봉(11-13) 다음 거래일
+    a, b, c = list(svc.market.stocks)[:3]
+    with svc.sf() as s, s.begin():
+        repo.upsert_intent(s, "sim", _breakout(a, day))
+        repo.upsert_intent(s, "sim", _breakout(b, day, chase=50_200))  # 정각 가격이 추격 한도 위
+        repo.upsert_intent(s, "sim", _breakout(c, day, status="pending_approval"))  # 승인 전에는 보지 않는다
+
+    def at(hour: int, minute: int, price: int) -> int:
+        stamp = kst(2026, 11, 16, hour, minute)
+        monkeypatch.setattr(clock, "now_kst", lambda: stamp)
+        monkeypatch.setattr(svc, "quotes_at", stamp)
+        monkeypatch.setattr(svc, "quotes", {x: Quote(x, price=price, prev_close=49_000, open=49_500, high=price, low=49_000, volume=1)
+                                            for x in (a, b, c)})
+        return svc.watch_breakouts()
+
+    assert at(9, 55, 50_300) == 0  # 9시대는 확인하지 않는다
+    assert at(10, 1, 50_300) == 1  # a만 확인
+    assert at(10, 6, 50_600) == 0  # 아직 15분이 안 됐다
+    assert at(10, 16, 50_600) == 1  # a의 체결가를 적는다
+    assert at(11, 1, 50_600) == 0
+    assert at(15, 10, 50_600) == 0  # 15시 확인은 15:05까지만
+    with svc.sf() as s:
+        body = {x: json.loads(s.get(IntentRow, f"b-{x}").body) for x in (f"{a}-approved", f"{b}-approved", f"{c}-pending_approval")}
+    assert (body[f"{a}-approved"]["confirmed_at"], body[f"{a}-approved"]["fill_price"]) == ("2026-11-16T10:01+09:00", 50_600.0)
+    assert "장 마감 뒤 이 가격으로 체결" in body[f"{a}-approved"]["note"]
+    assert (body[f"{b}-approved"]["confirmed_at"], body[f"{b}-approved"]["checked_hours"]) == (None, [10, 11])
+    assert (body[f"{c}-pending_approval"]["confirmed_at"], body[f"{c}-pending_approval"]["checked_hours"]) == (None, [])
+
+
+async def test_after_close_breakouts_follow_the_hourly_watch_and_fall_back_to_daily_bars_without_it(svc, prepared):
+    _, _, decision_day, _ = prepared
+    await svc.advance(1)  # 첫 처리: 장후 심의만
+    st = svc.settings()
+    day = svc._next_day(decision_day, st)
+    day2 = svc._next_day(day, st)
+    taken = {r.code for r in intents(svc)}
+    a, b, c = [x for x in svc.market.stocks if x not in taken][:3]
+
+    def day_bar(code, d):
+        feat = svc.market.stocks[code]
+        return feat.bar(feat.index_of(d))
+
+    ba, bb = day_bar(a, day), day_bar(b, day)
+    with svc.sf() as s, s.begin():
+        repo.upsert_intent(s, "sim", _breakout(a, day, trigger=int(ba.low), chase=None, stop=int(ba.low * 0.9),
+                                               confirmed_at=f"{day}T10:00+09:00", fill_price=float(ba.close)))
+        repo.upsert_intent(s, "sim", _breakout(b, day, trigger=int(bb.high), chase=None, stop=int(bb.low * 0.9),
+                                               checked_hours=[10, 11]))  # 닿았지만 정각에는 아래
+    await svc.advance(1)
+    trade = next(t for t in rows(svc, TradeRow) if t.code == a)
+    assert trade.price == st.cost_model().buy_fill_price(ba.close)
+    with svc.sf() as s:
+        skipped = s.get(IntentRow, f"b-{b}-approved")
+        assert skipped.status == "skipped" and "정각 확인(10·11시)" in json.loads(skipped.body)["note"]
+    assert any("10:00 정각 확인 15분 뒤" in r.summary for r in svc.ledger.rows(env="sim", kinds=["fill_buy"]) if r.code == a)
+
+    bc = day_bar(c, day2)
+    with svc.sf() as s, s.begin():  # 다음 날은 장중 확인 기록이 없다(서버가 장중에 꺼져 있었던 날 등)
+        repo.upsert_intent(s, "sim", _breakout(c, day2, trigger=int(bc.high), chase=None, stop=int(bc.low * 0.9)))
+    await svc.advance(1)
+    assert any(t.code == c for t in rows(svc, TradeRow))
+    assert any("일봉으로 판정" in r.summary for r in svc.ledger.rows(env="sim", kinds=["fill_buy"]) if r.code == c)
 
 
 def _events_since(svc, seq: int, kind: str) -> list[str]:

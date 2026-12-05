@@ -219,6 +219,24 @@ def test_same_day_stop_after_trigger_entry_only_if_close_is_below_stop():
     assert result.fills[1].price == 48_800
 
 
+def test_a_breakout_checked_on_the_hour_buys_only_when_confirmed_at_the_recorded_price():
+    day_bar = {"000001": bar(50_000, 51_000, 49_800, 50_800)}  # 장중에 기준가 50,500원에 닿았다
+    touched = buy_intent(entry_type="trigger", trigger=50_500, chase_limit=51_500, stop=47_500, checked_hours=[10, 11])
+    result = execute_day(D1, Portfolio(cash=1_000_000), [touched], day_bar, NO_COST)
+    assert not result.fills and touched.status == "skipped"  # 닿기만 하고 정각에 위였던 적이 없다
+    assert "정각 확인(10·11시)" in result.skipped[0][1]
+
+    confirmed = buy_intent(entry_type="trigger", trigger=50_500, chase_limit=51_500, stop=47_500,
+                           confirmed_at="2026-11-10T10:00+09:00", fill_price=50_700.0)
+    result = execute_day(D1, Portfolio(cash=1_000_000), [confirmed], day_bar, NO_COST)
+    assert (result.fills[0].reason, result.fills[0].price) == ("entry_trigger", 50_700)
+
+    no_price = buy_intent(entry_type="trigger", trigger=50_500, chase_limit=51_500, stop=47_500,
+                          confirmed_at="2026-11-10T15:00+09:00")
+    result = execute_day(D1, Portfolio(cash=1_000_000), [no_price], day_bar, NO_COST)
+    assert result.fills[0].price == 50_800  # 15분 뒤 현재가를 못 받으면 종가
+
+
 def test_volatility_breakout_computes_trigger_from_todays_open():
     pf = Portfolio(cash=1_000_000)
     intent = buy_intent(entry_type="vb", vb_k=0.5, vb_range=2_000.0, stop=1, exit_on_next_open=True, trail_mult=None)

@@ -29,8 +29,8 @@ describe("주문 계획 설명", () => {
   it("매도는 진입 방식과 상관없이 다음 거래일 시가", () => {
     expect(entryText({ side: "sell", entry_type: "trigger", trigger: 50_000, chase_limit: null })).toBe("다음 거래일 시가에 매도");
   });
-  it("돌파 매수는 기준 가격과 따라 사지 않는 상한을 적는다", () => {
-    expect(entryText({ side: "buy", entry_type: "trigger", trigger: 50_000, chase_limit: 51_500 })).toBe("장중 50,000원을 넘으면 매수 (51,500원 위로는 따라 사지 않음)");
+  it("돌파 매수는 정각 확인·15분 뒤 매수와 따라 사지 않는 상한을 적는다", () => {
+    expect(entryText({ side: "buy", entry_type: "trigger", trigger: 50_000, chase_limit: 51_500 })).toBe("10~15시 정각에 50,000원 위면 15분 뒤 매수 (51,500원 위로는 따라 사지 않음)");
     expect(entryText({ side: "buy", entry_type: "open", trigger: null, chase_limit: null })).toBe("다음 거래일 시가에 매수");
   });
   it("변동성 돌파는 기준 가격이 아직 없어도 설명한다", () => {

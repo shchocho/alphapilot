@@ -27,7 +27,8 @@ MAINTENANCE_DONE_KEY = "maintenance_done_day"
 class Scheduler:
     """백그라운드 루프. 서버 한 대가 사람 없이 24시간 돌 때를 기준으로 짰다.
 
-    거래일 장중(09:00~15:30): QUOTES_EVERY마다 현재가를 받는다. 화면 표시용이라 실패해도 엔진을 막지 않는다.
+    거래일 장중(09:00~15:30): QUOTES_EVERY마다(정각이 지나면 바로) 현재가를 받고, 돌파형 매수를 정각 확인한다.
+      현재가를 못 받으면 그 차례 확인을 건너뛴다. 한 번도 확인하지 못한 돌파 주문은 일봉 규칙으로 체결한다.
     거래일 장 마감(15:45) 뒤:
       1) 일봉을 갱신한다. 오늘 봉이 아직 없거나 갱신이 실패하면 RETRY_EVERY마다 다시 시도하고,
          GIVE_UP_AT까지도 못 받으면 원장에 오류를 남기고 그날은 멈춘다(사람이 확인해야 한다).
@@ -37,7 +38,7 @@ class Scheduler:
     health()는 루프가 살아 있는지를 /api/health에 알려 준다.
     """
 
-    QUOTES_EVERY = timedelta(minutes=5)  # 호출이 100종목당 1번이라 부담이 없다. 판단은 일봉으로 하므로 더 잦을 이유도 없다
+    QUOTES_EVERY = timedelta(minutes=5)  # 호출이 100종목당 1번이라 부담이 없다. 돌파 확인은 정각·15분 뒤만 보므로 더 잦을 이유도 없다
     REFRESH_AFTER = time(15, 45)
     RETRY_EVERY = timedelta(minutes=15)
     GIVE_UP_AT = time(23, 0)
@@ -169,7 +170,9 @@ class Scheduler:
             await self._maintain(now)
 
     async def _quotes(self, now: datetime, st: EngineSettings) -> None:
-        if self._quotes_tried is not None and now - self._quotes_tried < self.QUOTES_EVERY:
+        last = self._quotes_tried
+        # 정각이 지나면 5분을 채우지 않아도 바로 받는다: 돌파형 매수의 정각 확인(watch_breakouts)이 정각 가격을 쓰게
+        if last is not None and now - last < self.QUOTES_EVERY and now.hour == last.hour:
             return
         self._quotes_tried = now
         try:
@@ -180,6 +183,8 @@ class Scheduler:
                 self._quotes_warned_day = now.date()
                 minutes = int(self.QUOTES_EVERY.total_seconds() // 60)
                 self._service.log_event(st.env, Event("data", f"장중 현재가 갱신 실패({type(exc).__name__}: {exc}). {minutes}분마다 다시 시도합니다"))
+            return
+        self._service.watch_breakouts()
 
     async def _sleeves(self) -> None:
         """내 종목 운용: 대기 주문을 체결하고 차례가 된 바구니를 심의한다. 실패해도 엔진은 멈추지 않는다."""
