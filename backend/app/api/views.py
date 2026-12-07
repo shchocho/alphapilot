@@ -134,7 +134,8 @@ def dashboard(svc: EngineService) -> dict[str, Any]:
     initial = st.sim_initial_cash if st.env == "sim" else (curve[0].equity if curve else equity)
     prev_equity = curve[-2].equity if len(curve) >= 2 else initial
     peak = max([c.equity for c in curve] + [equity])
-    heat = sum(p["open_risk"] for p in positions)
+    shared = [p for p in positions if p["technique"] not in registry.OWN_BUDGET]  # 자기 예산 기법은 한도를 따로 센다(관문과 같은 기준)
+    heat = sum(p["open_risk"] for p in shared)
     epoch = svc.ledger_epoch(st.env)
     seen = max(status["ledger_seen_seq"], epoch)
     fresh = svc.ledger.rows(env=st.env, after_seq=seen, limit=60)
@@ -165,7 +166,7 @@ def dashboard(svc: EngineService) -> dict[str, Any]:
             "daily_used": status["risk"]["daily_used"], "daily_limit_pct": limits.daily_loss_limit_pct,
             "daily_limit_amount": round(prev_equity * limits.daily_loss_limit_pct),
             "heat_pct": heat / equity if equity else 0.0, "heat_limit_pct": limits.max_heat_pct,
-            "positions": len(positions), "max_positions": limits.max_positions,
+            "positions": len(shared), "max_positions": limits.max_positions,
             "drawdown_pct": equity / peak - 1 if peak else 0.0, "drawdown_halt_pct": limits.drawdown_halt_pct,
             "exposure_cap": regime["exposure_cap"] if regime else None,
         },

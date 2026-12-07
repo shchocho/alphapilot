@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.sleeves.config import PlanConfig
-from app.techniques.registry import ENTRY_KEYS
+from app.techniques.registry import DEFAULT_ENTRY_KEYS
 
 # 경로 매개변수 정규식
 STOCK_CODE = r"^\d{6}$"
@@ -98,5 +98,5 @@ class BacktestBody(BaseModel):
     start: date | None = None
     end: date | None = None
     initial_cash: int = Field(30_000_000, ge=1_000_000, le=100_000_000_000)
-    techniques: list[str] = Field(default_factory=lambda: list(ENTRY_KEYS))
+    techniques: list[str] = Field(default_factory=lambda: list(DEFAULT_ENTRY_KEYS))
     max_candidates: int = Field(8, ge=1, le=30)

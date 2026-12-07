@@ -412,3 +412,50 @@ def test_regime_free_plan_passes_a_closed_regime_with_its_own_stop_risk_and_expo
     assert result.qty == 125  # 1억 × 30% − 2,500만 = 500만 원
     assert "exposure_cap" in result.reduced_by
     assert not gate_buy(decision(), plan(), INFO, context, LIMITS).approved  # 보통 계획은 여전히 국면에서 막힌다
+
+
+# ── 자기 예산 기법(하락 적립) ─────────────────────────────────────────────────
+
+def own_plan(budget: float) -> EntryPlan:
+    # 손절 50%, 거래당 위험 2.5% → 1억 계좌에서 100주(500만 원, 계좌의 5%)
+    return EntryPlan(entry_type="open", stop=25_000, reference_price=50_000.0, trail_mult=None, own_budget_pct=budget,
+                     max_stop_pct=0.52, risk_per_trade_pct=0.025)
+
+
+def test_own_budget_plan_buys_in_a_closed_regime_with_full_slots_and_no_heat_room():
+    # 보유 8종목(자리 한도), 열린 위험 16%(한도 6%), 국면 노출 상한 0% — 보통 계획은 모두 막힌다
+    held = {f"00001{k}": position(code=f"00001{k}", qty=200, avg=50_000.0, stop=40_000, sector="금융") for k in range(8)}
+    context = ctx(positions=held, cash=20_000_000.0, allow_new_buys=False, exposure_cap=0.0)
+    assert not gate_buy(decision(), plan(), INFO, context, LIMITS).approved
+    result = gate_buy(decision(), own_plan(0.05), INFO, context, LIMITS)
+    assert result.approved and result.qty == 100
+    assert not {"max_heat", "exposure_cap"} & {s.rule for s in result.steps}
+
+
+def test_own_budget_counts_money_already_spent_by_the_technique_at_cost():
+    mine = position(qty=120, avg=50_000.0, stop=25_000, sector="금융")  # 600만 원어치를 샀고 지금은 30,000원
+    context = ctx(positions={"000002": mine}, prices={"000002": 30_000.0}, own_book=frozenset({"000002"}))
+    result = gate_buy(decision(), own_plan(0.10), INFO, context, LIMITS)
+    assert result.approved and result.qty == 80  # 1,000만 − 600만 = 400만 원
+    assert "own_budget" in result.reduced_by
+    booked = ctx(positions={"000002": mine}, own_book=frozenset({"000002"}), pending_own_value=2_000_000.0)
+    assert gate_buy(decision(), own_plan(0.10), INFO, booked, LIMITS).blocked_by == ["own_budget"]  # 오늘 잡힌 적립 주문도 예산을 쓴다
+
+
+def test_own_budget_skips_a_remainder_smaller_than_half_a_position():
+    mine = position(qty=120, avg=50_000.0, stop=25_000, sector="금융")
+    context = ctx(positions={"000002": mine}, own_book=frozenset({"000002"}))
+    result = gate_buy(decision(), own_plan(0.08), INFO, context, LIMITS)  # 남은 200만 원 = 40주 < 100주의 절반
+    assert not result.approved and result.blocked_by == ["own_budget"]
+
+
+def test_positions_of_an_own_budget_technique_do_not_take_slots_or_heat_from_other_plans():
+    mine = position(qty=240, avg=50_000.0, stop=25_000, sector="금융")  # 열린 위험 600만 원 = 한도 6% 전부
+    prices = {"000002": 50_000.0}
+    one_slot = LIMITS.model_copy(update={"max_positions": 1})
+    shared = ctx(positions={"000002": mine}, prices=prices)
+    assert gate_buy(decision(), plan(), INFO, shared, one_slot).blocked_by == ["max_positions"]
+    assert gate_buy(decision(), plan(), INFO, shared, LIMITS).blocked_by == ["zero_qty"]  # 열린 위험 한도
+    separate = ctx(positions={"000002": mine}, prices=prices, own_book=frozenset({"000002"}))
+    result = gate_buy(decision(), plan(), INFO, separate, one_slot)
+    assert result.approved and result.qty == result.base_qty == 166

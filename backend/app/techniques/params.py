@@ -87,6 +87,18 @@ class OversoldParams:
 
 
 @dataclass(frozen=True, slots=True)
+class AccumulateParams:
+    """하락 적립. 값은 docs/research/12 검증(코스피 30년 사다리, 엔진 5-2절의 가장 작은 형태)에서 골랐다."""
+
+    lookback: int = 250  # 코스피 고점을 재는 기간(약 1년)
+    # (코스피 고점 대비 낙폭, 적립 종목 매수 금액 합계 상한). 깊이 빠질수록 더 산다
+    ladder: tuple[tuple[float, float], ...] = ((0.20, 0.05), (0.30, 0.10), (0.40, 0.15))
+    recover: float = 0.10  # 코스피가 고점 −10% 안으로 돌아오면 판다
+    stop_pct: float = 0.50  # 비상 손절. 가까운 손절은 하락 중에 연달아 걸려 성과를 망친다(12 5-1절)
+    risk_per_trade_pct: float = 0.025  # 거래당 위험 2.5% ÷ 손절 50% = 종목당 약 5%
+
+
+@dataclass(frozen=True, slots=True)
 class ValueParams:
     cheap_percentile: float = 35.0  # 업종 안 PER·PBR 백분위가 이 값 이하면 저평가
     quality_percentile: float = 60.0  # 업종 안 ROE 백분위가 이 값 이상이면 우량
@@ -102,6 +114,7 @@ class TechniqueParams:
     turtle: TurtleParams = field(default_factory=TurtleParams)
     volbreak: VolBreakoutParams = field(default_factory=VolBreakoutParams)
     oversold: OversoldParams = field(default_factory=OversoldParams)
+    accumulate: AccumulateParams = field(default_factory=AccumulateParams)
     value: ValueParams = field(default_factory=ValueParams)
 
 

@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 
 from app.core.models import TechniqueResult
 from app.indicators.features import Market
-from app.techniques import momentum, oversold, trend, value
+from app.techniques import accumulate, momentum, oversold, trend, value
 from app.techniques.params import DEFAULT_PARAMS, TechniqueParams
 
 
@@ -82,6 +82,15 @@ def metas(p: TechniqueParams = DEFAULT_PARAMS) -> tuple[TechniqueMeta, ...]:
             "1~5일", "일봉",
         ),
         TechniqueMeta(
+            accumulate.ACCUMULATE_KEY, accumulate.NAME, "깊은 하락 분할 매수 (코스피 30년 검증)", "entry",
+            "코스피가 1년 고점보다 깊이 빠질수록 거래대금이 큰 종목을 조금씩 더 사서, 코스피가 회복할 때까지 들고 있는다",
+            (*(f"코스피 고점 −{depth * 100:g}% → 합계 {budget * 100:g}%까지" for depth, budget in p.accumulate.ladder),
+             f"종목당 약 {p.accumulate.risk_per_trade_pct / p.accumulate.stop_pct * 100:g}%", "거래대금 큰 종목부터",
+             "국면·보유 종목 수 한도와 따로", f"코스피가 고점 −{p.accumulate.recover * 100:g}% 안으로 회복하면 매도",
+             f"비상 손절 −{p.accumulate.stop_pct * 100:g}%"),
+            "몇 달 이상", "일봉 + 코스피 지수",
+        ),
+        TechniqueMeta(
             value.VALUE_KEY, "가치 점검", "Benjamin Graham · Peter Lynch", "value",
             "같은 업종 안에서 싸고(PER·PBR) 돈을 잘 버는(ROE) 회사",
             (f"PER 또는 PBR 업종 백분위 ≤ {p.value.cheap_percentile:.0f}", f"ROE 업종 백분위 ≥ {p.value.quality_percentile:.0f}", "흑자"),
@@ -91,13 +100,17 @@ def metas(p: TechniqueParams = DEFAULT_PARAMS) -> tuple[TechniqueMeta, ...]:
 
 
 ENTRY_KEYS: tuple[str, ...] = (trend.VCP_KEY, momentum.CANSLIM_KEY, momentum.BURST_KEY, momentum.TURTLE_KEY, momentum.VOLBREAK_KEY,
-                               oversold.OVERSOLD_KEY)
+                               oversold.OVERSOLD_KEY, accumulate.ACCUMULATE_KEY)
+# 따로 켜야 하는 기법은 기본값에서 뺀다. 하락 적립은 하락이 끝나기 전에는 성적을 깎고 오래 들고 가야 한다(docs/research/12)
+DEFAULT_ENTRY_KEYS: tuple[str, ...] = tuple(k for k in ENTRY_KEYS if k != accumulate.ACCUMULATE_KEY)
 ALL_KEYS: tuple[str, ...] = (trend.TREND_KEY, *ENTRY_KEYS, value.VALUE_KEY)
 # 기법이 겹칠 때 주문 계획으로 쓸 우선순위(보유 기간이 긴 추세 기법 먼저).
 PLAN_PRIORITY: tuple[str, ...] = (trend.VCP_KEY, momentum.CANSLIM_KEY, momentum.TURTLE_KEY, momentum.BURST_KEY, momentum.VOLBREAK_KEY,
-                                  oversold.OVERSOLD_KEY)
+                                  oversold.OVERSOLD_KEY, accumulate.ACCUMULATE_KEY)
 # 국면과 따로 움직이는 기법: 국면이 막은 날에도 후보로 내고(좌석 평균 0 이상만, docs/research/11), 위원회 투표 없이 규칙으로만 사고판다(docs/research/09).
-REGIME_FREE: tuple[str, ...] = (oversold.OVERSOLD_KEY,)
+REGIME_FREE: tuple[str, ...] = (oversold.OVERSOLD_KEY, accumulate.ACCUMULATE_KEY)
+# 자기 예산을 쓰는 기법: 후보 자리·보유 종목 수·열린 위험 한도를 다른 기법과 따로 센다. 함께 쓰면 추세 매매를 밀어낸다(docs/research/12 5절).
+OWN_BUDGET: tuple[str, ...] = (accumulate.ACCUMULATE_KEY,)
 
 
 def evaluate_all(market: Market, code: str, i: int, p: TechniqueParams = DEFAULT_PARAMS) -> dict[str, TechniqueResult]:
@@ -111,11 +124,12 @@ def evaluate_all(market: Market, code: str, i: int, p: TechniqueParams = DEFAULT
         momentum.TURTLE_KEY: momentum.turtle(market, code, i, p.turtle),
         momentum.VOLBREAK_KEY: momentum.volatility_breakout(market, code, i, p.volbreak),
         oversold.OVERSOLD_KEY: oversold.oversold_rebound(market, code, i, p.oversold),
+        accumulate.ACCUMULATE_KEY: accumulate.crash_accumulate(market, code, i, p.accumulate),
         value.VALUE_KEY: value.value_check(market, code, i, p.value),
     }
 
 
-def best_plan(results: dict[str, TechniqueResult], enabled: tuple[str, ...] = ENTRY_KEYS) -> TechniqueResult | None:
+def best_plan(results: dict[str, TechniqueResult], enabled: tuple[str, ...] = DEFAULT_ENTRY_KEYS) -> TechniqueResult | None:
     """통과한 진입 기법 중 우선순위가 가장 높은 것."""
     for key in PLAN_PRIORITY:
         r = results.get(key)

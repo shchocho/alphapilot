@@ -77,13 +77,23 @@ class GateContext:
     pending_codes: frozenset[str] = frozenset()
     pending_by_sector: dict[str, float] = field(default_factory=dict)
     orders_today: int = 0
+    # 자기 예산을 쓰는 기법(하락 적립)의 보유·오늘 계획 종목. 보유 종목 수와 열린 위험 한도에서 따로 센다
+    own_book: frozenset[str] = frozenset()
+    pending_own_value: float = 0.0  # 같은 거래일에 이미 잡힌 자기 예산 매수 금액
     blocked_flags: frozenset[str] = frozenset()  # 투자경고·거래정지 등(증권사 종목 마스터 기준)
 
     def invested(self) -> float:
         return sum(p.qty * self.prices.get(c, p.avg_price) for c, p in self.positions.items())
 
     def open_risk(self) -> float:
-        return sum(max(0.0, self.prices.get(c, p.avg_price) - p.stop) * p.qty for c, p in self.positions.items())
+        return sum(max(0.0, self.prices.get(c, p.avg_price) - p.stop) * p.qty for c, p in self.positions.items() if c not in self.own_book)
+
+    def slots_used(self) -> int:
+        return sum(1 for c in (*self.positions, *self.pending_codes) if c not in self.own_book)
+
+    def own_spent(self) -> float:
+        """자기 예산 기법이 쓴 돈(매수 금액 기준). 값이 내려가도 예산이 다시 생기지 않는다."""
+        return sum(p.qty * p.avg_price for c, p in self.positions.items() if c in self.own_book) + self.pending_own_value
 
     def sector_value(self, sector: str) -> float:
         held = sum(
@@ -115,6 +125,7 @@ def gate_buy(decision: Decision, plan: EntryPlan, info: StockInfo, ctx: GateCont
     """매수 결론 검증. 순서: 차단 조건 → 손절·비용 검증 → 위험 기준 수량 → 한도별 축소."""
     result = GateResult(approved=True, qty=0, stop=plan.stop)
     ref = plan.reference_price
+    own = plan.own_budget_pct is not None  # 자기 예산 기법: 국면·자리·열린 위험·노출 한도 대신 자기 예산만 본다
 
     # 1) 차단 조건
     if decision.action != "BUY":
@@ -124,7 +135,7 @@ def gate_buy(decision: Decision, plan: EntryPlan, info: StockInfo, ctx: GateCont
     if ctx.breaker.halt_engine or ctx.breaker.new_buys_blocked:
         reason = ctx.breaker.reasons[0] if ctx.breaker.reasons else "회로차단기 작동"
         return _block(result, "circuit_breaker", reason)
-    if not ctx.allow_new_buys and plan.regime_exempt_cap is None:
+    if not ctx.allow_new_buys and plan.regime_exempt_cap is None and not own:
         return _block(result, "market_regime", "시장 국면이 신규 매수를 허용하지 않습니다")
     if ctx.blocked_flags:
         return _block(result, "stock_flags", "매매 제한 종목: " + ", ".join(sorted(ctx.blocked_flags)))
@@ -132,7 +143,7 @@ def gate_buy(decision: Decision, plan: EntryPlan, info: StockInfo, ctx: GateCont
         return _block(result, "already_held", "이미 보유 중인 종목입니다(추가 매수는 1차 범위 밖)")
     if info.code in ctx.pending_codes:
         return _block(result, "duplicate", "같은 종목의 주문 계획이 이미 있습니다")
-    if len(ctx.positions) + len(ctx.pending_codes) >= limits.max_positions:
+    if not own and ctx.slots_used() >= limits.max_positions:
         return _block(result, "max_positions", f"보유 종목 수 한도 {limits.max_positions}개에 닿았습니다")
     if ctx.orders_today >= limits.max_orders_per_day:
         return _block(result, "max_orders", f"일일 주문 수 한도 {limits.max_orders_per_day}건에 닿았습니다")
@@ -188,12 +199,19 @@ def gate_buy(decision: Decision, plan: EntryPlan, info: StockInfo, ctx: GateCont
     qty = _clamp(result, qty, ctx.avg_value20 * limits.max_adv_pct, ref, "liquidity", f"평균 거래대금의 {limits.max_adv_pct * 100:.0f}%")
     sector_room = ctx.equity * limits.max_sector_pct - ctx.sector_value(info.sector)
     qty = _clamp(result, qty, sector_room, ref, "max_sector", f"업종({info.sector}) 비중 {limits.max_sector_pct * 100:.0f}%")
-    heat_room = ctx.equity * limits.max_heat_pct - ctx.open_risk() - ctx.pending_risk
-    qty = _clamp(result, qty, heat_room, risk_per_share, "max_heat", f"열린 위험 합계 {limits.max_heat_pct * 100:.0f}%")
-    cap = ctx.exposure_cap if plan.regime_exempt_cap is None else max(ctx.exposure_cap, plan.regime_exempt_cap)
-    exposure_room = ctx.equity * cap - ctx.invested() - ctx.pending_value
-    label = "시장 국면 노출 상한" if cap == ctx.exposure_cap else "국면과 따로 움직이는 기법의 노출 상한"
-    qty = _clamp(result, qty, exposure_room, ref, "exposure_cap", f"{label} {cap * 100:.0f}%")
+    if own:
+        full = qty
+        budget_room = ctx.equity * plan.own_budget_pct - ctx.own_spent()
+        qty = _clamp(result, qty, budget_room, ref, "own_budget", f"기법 자기 예산 {plan.own_budget_pct * 100:g}%")
+        if qty * 2 < full:  # 자투리 주문을 내지 않는다
+            return _block(result, "own_budget", f"기법 자기 예산 {plan.own_budget_pct * 100:g}%의 남은 금액이 한 종목 크기의 절반에 못 미칩니다")
+    else:
+        heat_room = ctx.equity * limits.max_heat_pct - ctx.open_risk() - ctx.pending_risk
+        qty = _clamp(result, qty, heat_room, risk_per_share, "max_heat", f"열린 위험 합계 {limits.max_heat_pct * 100:.0f}%")
+        cap = ctx.exposure_cap if plan.regime_exempt_cap is None else max(ctx.exposure_cap, plan.regime_exempt_cap)
+        exposure_room = ctx.equity * cap - ctx.invested() - ctx.pending_value
+        label = "시장 국면 노출 상한" if cap == ctx.exposure_cap else "국면과 따로 움직이는 기법의 노출 상한"
+        qty = _clamp(result, qty, exposure_room, ref, "exposure_cap", f"{label} {cap * 100:.0f}%")
     cash_room = (ctx.cash - ctx.pending_value - ctx.equity * limits.min_cash_pct) / (1 + ctx.costs.commission_rate + ctx.costs.slippage_rate)
     qty = _clamp(result, qty, cash_room, ref, "cash", f"현금(최소 {limits.min_cash_pct * 100:.0f}% 유지)")
 

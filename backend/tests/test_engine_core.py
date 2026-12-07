@@ -292,6 +292,75 @@ def test_a_losing_rebound_position_is_not_sent_for_review_and_sells_on_the_first
     assert exit_signals(portfolio.positions[CODE], feat, up) == ["종가가 전날보다 높게 마감함"]
 
 
+# ── 하락 적립(자기 예산을 쓰는 기법) ───────────────────────────────────────────
+
+ACCUMULATE = ("canslim_daily", "crash_accumulate")
+
+
+def crashed_index(drop: float = 0.25):
+    return make_bars(np.concatenate([np.full(260, 3000.0), linear(3000.0, 3000.0 * (1 - drop), 40)]), spread=0.003)
+
+
+def big_cap_bars(price: float = 50_000.0):
+    closes = price * 0.998 ** np.arange(300)  # 내리는 중이라 좌석은 약세다
+    return make_bars(closes, volumes=np.full(300, 4_000_000.0))
+
+
+def test_a_deep_index_fall_buys_the_most_traded_stock_at_the_open_despite_bearish_seats():
+    market, regime, portfolio = cycle_inputs({CODE: big_cap_bars()}, index=crashed_index())
+    assert not regime.allow_new_buys
+    cfg = EngineConfig(enabled_techniques=ACCUMULATE)
+    draft = draft_for(market, regime, portfolio, cfg)
+    assert [(c.info.code, c.primary.key) for c in draft.candidates] == [(CODE, "crash_accumulate")]  # 예산 5% = 한 종목
+    assert blend(draft.candidates[0].seats) < 0
+    result = finalize_cycle(draft, *rules_decisions(draft), portfolio, cfg)
+    [buy] = [it for it in result.intents if it.side == "buy"]
+    assert (buy.code, buy.entry_type, buy.technique, buy.exit_rule) == (CODE, "open", "crash_accumulate", "index_recovered")
+    assert 0.04 < buy.qty * buy.est_price / draft.equity <= 0.0505  # 계좌의 약 5%
+    assert draft.ranked_out == []  # 고르지 않은 나머지 종목은 '순위 밖' 기록을 남기지 않는다
+
+
+def test_accumulate_goes_quiet_once_its_budget_is_spent_and_says_so_once():
+    market, regime, portfolio = cycle_inputs({CODE: big_cap_bars()}, index=crashed_index())
+    peer = "P00000"
+    price = float(market.stocks[peer].close[-1])
+    qty = int(100_000_000 * 0.048 / price)
+    portfolio.cash -= int(qty * price)
+    portfolio.positions[peer] = Position(peer, "적립종목", qty, price, date(2026, 11, 2), "crash_accumulate", int(price * 0.5),
+                                         price * 0.5, exit_rule="index_recovered")
+    draft = draft_for(market, regime, portfolio, EngineConfig(enabled_techniques=ACCUMULATE))
+    assert draft.candidates == []
+    assert [(technique, why) for _, technique, why in draft.precheck_blocked] == [("하락 적립", "하락 적립 예산 5%를 다 썼습니다")]
+
+
+def test_accumulate_does_not_take_candidate_seats_from_other_techniques():
+    market, regime, portfolio = cycle_inputs({CODE: leader_bars(), "000002": big_cap_bars()}, index=crashed_index())
+    regime.allow_new_buys, regime.exposure_cap = True, 1.0  # 깊은 하락 뒤 국면만 풀린 날
+    cfg = EngineConfig(enabled_techniques=("turtle", "crash_accumulate"), max_candidates=1)  # 캔슬림은 코스피 50일선 조건에 막힌다
+    draft = draft_for(market, regime, portfolio, cfg)
+    assert [(c.info.code, c.primary.key) for c in draft.candidates] == [(CODE, "turtle"), ("000002", "crash_accumulate")]
+
+
+def test_accumulate_position_is_held_through_losses_and_sold_when_the_index_recovers():
+    def held(index):
+        market, regime, portfolio = cycle_inputs({CODE: big_cap_bars()}, index=index)
+        close = float(market.stocks[CODE].close[-1])
+        portfolio.positions[CODE] = Position(CODE, "적립종목", 10, close * 1.3, date(2026, 10, 1), "crash_accumulate", int(close * 0.65),
+                                             close * 0.65, exit_rule="index_recovered", chain_id="chain-1")
+        return draft_for(market, regime, portfolio, EngineConfig(enabled_techniques=ACCUMULATE)), portfolio
+
+    draft, portfolio = held(crashed_index(0.25))
+    assert draft.holdings[0].exit_signals == [] and not draft.holdings[0].needs_review  # −23% 손실이어도 들고 간다
+    draft, portfolio = held(crashed_index(0.05))
+    assert draft.holdings[0].exit_signals == ["코스피가 1년 고점 근처로 회복함"]
+    result = finalize_cycle(draft, {}, {}, portfolio, CFG)
+    assert [(it.side, it.source) for it in result.intents] == [("sell", "rule_exit")]
+
+
+def test_accumulate_is_opt_in():
+    assert "crash_accumulate" in registry.ENTRY_KEYS and "crash_accumulate" not in EngineConfig().enabled_techniques
+
+
 # ── 사전 필터 ─────────────────────────────────────────────────────────────────
 
 def sample_market(count: int = 24, bars: int = 520):

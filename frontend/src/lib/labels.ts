@@ -135,7 +135,7 @@ export function planText(plan: Plan): string {
   return "다음 거래일 시가 매수";
 }
 
-export const EXIT_RULE: Record<string, string> = { close_below_sma50: "종가가 50일선 아래로 내려오면 매도", close_below_low10: "종가가 10일 최저가 아래로 내려오면 매도", close_above_prev_close: "종가가 전날보다 오르면 다음 날 시가에 매도" };
+export const EXIT_RULE: Record<string, string> = { close_below_sma50: "종가가 50일선 아래로 내려오면 매도", close_below_low10: "종가가 10일 최저가 아래로 내려오면 매도", close_above_prev_close: "종가가 전날보다 오르면 다음 날 시가에 매도", index_recovered: "코스피가 1년 고점 근처로 회복하면 다음 날 시가에 매도" };
 
 export const DATA_SOURCE: Record<string, string> = { naver: "네이버 금융 일봉", sample: "견본 데이터", kiwoom: "키움증권" };
 

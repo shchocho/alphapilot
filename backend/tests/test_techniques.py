@@ -4,9 +4,9 @@ import pytest
 from app.core.market_rules import tick_size
 from app.indicators.features import Fundamentals
 from app.core.market_rules import round_down_tick, round_up_tick
-from app.techniques import momentum, oversold, registry, trend, value
+from app.techniques import accumulate, momentum, oversold, registry, trend, value
 from app.techniques.params import DEFAULT_PARAMS as P
-from tests.helpers import flat_bars, linear, make_bars, make_market, rising_index
+from tests.helpers import END, flat_bars, linear, make_bars, make_market, rising_index
 
 CODE = "000001"
 
@@ -400,3 +400,49 @@ def test_oversold_rebound_skips_a_quiet_stock_and_a_stock_that_is_not_oversold()
 
     rising = make_market({CODE: make_bars(10_000 * 1.004 ** np.arange(83), spread=0.02)})
     assert not oversold.oversold_rebound(rising, CODE, last(rising), P.oversold).passed
+
+
+# ── 하락 적립 ─────────────────────────────────────────────────────────────────
+
+def crashed_index(drop: float, n: int = 300):
+    """고점 3000에서 마지막 40일 동안 drop만큼 내려온 지수."""
+    return make_bars(np.concatenate([np.full(n - 40, 3000.0), linear(3000.0, 3000.0 * (1 - drop), 40)]), spread=0.003)
+
+
+@pytest.mark.parametrize(("drop", "budget"), [(0.25, 0.05), (0.35, 0.10), (0.45, 0.15)])
+def test_crash_accumulate_budget_grows_with_the_depth_of_the_index_fall(drop, budget):
+    market = make_market({CODE: flat_bars(300)}, index=crashed_index(drop))
+    result = accumulate.crash_accumulate(market, CODE, last(market), P.accumulate)
+    assert result.passed
+    plan = result.plan
+    close = float(market.stocks[CODE].close[-1])
+    assert (plan.entry_type, plan.own_budget_pct, plan.exit_rule) == ("open", budget, "index_recovered")
+    assert plan.stop == round_up_tick(close * 0.5)  # 가까운 손절 없이 비상 손절만
+    assert (plan.trail_mult, plan.max_hold_days, plan.risk_per_trade_pct) == (None, None, 0.025)
+
+
+def test_crash_accumulate_stays_out_while_the_index_is_within_20_percent_of_its_high():
+    market = make_market({CODE: flat_bars(300)}, index=crashed_index(0.15))
+    result = accumulate.crash_accumulate(market, CODE, last(market), P.accumulate)
+    assert not result.passed and result.plan is None
+
+
+def test_crash_accumulate_prefers_the_more_heavily_traded_stock():
+    thin = make_bars(np.full(300, 10_000.0), volumes=np.full(300, 400_000.0))  # 하루 40억 원
+    market = make_market({CODE: make_bars(np.full(300, 50_000.0), volumes=np.full(300, 4_000_000.0)), "000002": thin},
+                         index=crashed_index(0.25))
+    big = accumulate.crash_accumulate(market, CODE, last(market), P.accumulate)
+    small = accumulate.crash_accumulate(market, "000002", last(market, "000002"), P.accumulate)
+    assert big.score > small.score > 0
+
+
+def test_crash_accumulate_measures_the_fall_with_bars_up_to_that_day_only():
+    market = make_market({CODE: flat_bars(300)}, index=crashed_index(0.25))
+    assert not accumulate.crash_accumulate(market, CODE, last(market) - 30, P.accumulate).passed  # 그날은 아직 −6%였다
+
+
+def test_the_index_counts_as_recovered_once_it_is_back_within_10_percent_of_its_high():
+    deep = make_market({CODE: flat_bars(300)}, index=crashed_index(0.25))
+    near = make_market({CODE: flat_bars(300)}, index=crashed_index(0.05))
+    assert not accumulate.recovered(deep, END, P.accumulate)
+    assert accumulate.recovered(near, END, P.accumulate)
