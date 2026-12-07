@@ -35,13 +35,13 @@ from app.regime.regime import RegimeState
 from app.risk.breakers import BreakerState, evaluate_breakers
 from app.risk.gate import GateContext, GateResult, gate_buy, gate_sell
 from app.risk.limits import RiskLimits
-from app.techniques import momentum, oversold, registry
+from app.techniques import accumulate, momentum, oversold, registry
 from app.techniques.params import DEFAULT_PARAMS, TechniqueParams
 
 REVIEW_BLEND_BELOW = 0.15  # 보유 종목: 좌석 종합이 이 값보다 낮으면 재심의
 REVIEW_LOSS_BELOW = -0.04  # 보유 종목: 평가손익이 이 값보다 낮으면 재심의
 EXIT_RULE_LABELS = {"close_below_sma50": "종가가 50일선 아래로 내려감", "close_below_low10": "10일 저가를 이탈함",
-                    "close_above_prev_close": "종가가 전날보다 높게 마감함"}
+                    "close_above_prev_close": "종가가 전날보다 높게 마감함", accumulate.EXIT_RULE: "코스피가 1년 고점 근처로 회복함"}
 ENTRY_KIND_LABEL = {"open": "시가 매수", "trigger": "돌파 매수", "vb": "변동성 돌파 매수", "limit": "지정가 매수"}
 
 
@@ -50,7 +50,7 @@ class EngineConfig:
     limits: RiskLimits = field(default_factory=RiskLimits)
     costs: CostModel = field(default_factory=CostModel)
     params: TechniqueParams = DEFAULT_PARAMS
-    enabled_techniques: tuple[str, ...] = registry.ENTRY_KEYS
+    enabled_techniques: tuple[str, ...] = registry.DEFAULT_ENTRY_KEYS
     max_candidates: int = 8
     review_holdings: bool = True
 
@@ -199,6 +199,8 @@ class EntryPrefilter:
                 mask |= (c > f["sma20"]) & (c > f["sma50"]) & (rng >= p.volbreak.min_range_pct) & (rng <= p.volbreak.max_range_pct) & (rs >= p.volbreak.min_rs)
             if oversold.OVERSOLD_KEY in enabled:
                 mask |= f["rsi3"] < p.oversold.max_rsi3
+            if accumulate.ACCUMULATE_KEY in enabled:
+                mask |= accumulate.deep_days(market, feat.dates, p.accumulate)
         return mask
 
 
@@ -227,6 +229,8 @@ def _gate_context(portfolio: Portfolio, prices: dict[str, float], equity: float,
         exposure_cap=regime.exposure_cap, allow_new_buys=regime.allow_new_buys, breaker=breaker, costs=cfg.costs,
         avg_value20=avg_value20, pending_value=pending.value, pending_risk=pending.risk,
         pending_codes=frozenset(pending.codes), pending_by_sector=dict(pending.by_sector), orders_today=orders_today,
+        own_book=frozenset(c for c, p in portfolio.positions.items() if p.technique in registry.OWN_BUDGET) | frozenset(pending.own_codes),
+        pending_own_value=pending.own_value,
     )
 
 
@@ -236,10 +240,16 @@ class _Pending:
     risk: float = 0.0
     codes: set[str] = field(default_factory=set)
     by_sector: dict[str, float] = field(default_factory=dict)
+    own_codes: set[str] = field(default_factory=set)  # 자기 예산 기법의 계획: 열린 위험 한도에 넣지 않는다
+    own_value: float = 0.0
 
-    def add(self, info: StockInfo, gate: GateResult) -> None:
+    def add(self, info: StockInfo, gate: GateResult, own: bool = False) -> None:
         self.value += gate.order_value
-        self.risk += gate.risk_amount
+        if own:
+            self.own_codes.add(info.code)
+            self.own_value += gate.order_value
+        else:
+            self.risk += gate.risk_amount
         self.codes.add(info.code)
         self.by_sector[info.sector] = self.by_sector.get(info.sector, 0.0) + gate.order_value
 
@@ -288,6 +298,8 @@ def prepare_cycle(
         close = float(feat.close[i])
         pnl_pct = close / pos.avg_price - 1 if pos.avg_price > 0 else 0.0
         signals = exit_signals(pos, feat, i)
+        if pos.exit_rule == accumulate.EXIT_RULE and accumulate.recovered(market, day, cfg.params.accumulate):
+            signals.append(EXIT_RULE_LABELS[accumulate.EXIT_RULE])
         # 국면과 따로 움직이는 기법(과매도 반등)은 좌석 점검으로 팔지 않는다: 떨어질 때 산 종목이라 늘 약세로 보인다
         needs_review = (cfg.review_holdings and not signals and pos.technique not in registry.REGIME_FREE
                         and (blend(seats) < REVIEW_BLEND_BELOW or pnl_pct <= REVIEW_LOSS_BELOW))
@@ -302,7 +314,11 @@ def prepare_cycle(
     # 못 사는 신호는 후보 자리를 차지하지 않고, 반등 후보는 좌석 평균이 0 이상일 때만 낸다. 못 사는 신호가 자리를 채워
     # 반등 후보를 밀어내던 우연한 거름을 정해진 규칙으로 바꿨다(docs/research/11 7절: 시작일 4개, 변동성 돌파 유무 모두 같거나 나음)
     # 후보 순서는 평소대로 점수순이다. 반등 후보를 앞에 두면 4종목 자리와 위험 한도를 돌파 기법보다 먼저 써서 성적이 나빠졌다(docs/research/09 5-1)
-    regime_free = tuple(k for k in cfg.enabled_techniques if k in registry.REGIME_FREE)
+    # 자기 예산 기법(하락 적립)은 후보 자리도 따로 쓴다: 다른 기법 신호가 없는 종목 가운데 예산이 허락하는 수만큼만 고른다
+    own_keys = tuple(k for k in cfg.enabled_techniques if k in registry.OWN_BUDGET)
+    shared_keys = tuple(k for k in cfg.enabled_techniques if k not in registry.OWN_BUDGET)
+    regime_free = tuple(k for k in shared_keys if k in registry.REGIME_FREE)
+    own_found: list[tuple[float, StockInfo, int, dict[str, TechniqueResult], TechniqueResult]] = []
     closed = not regime.allow_new_buys
     skipped: list[tuple[float, StockInfo, str, str]] = []  # 국면이 막은 날 후보로 내지 않은 신호 (점수, 종목, 기법, 사유)
     for code, feat in market.stocks.items():
@@ -318,28 +334,44 @@ def prepare_cycle(
         if prefilter is not None and not prefilter.passes(code, i):
             continue
         results = registry.evaluate_all(market, code, i, cfg.params)
-        primary = registry.best_plan(results, cfg.enabled_techniques)
-        if primary is None:
-            continue
-        signalled += 1
-        if closed and primary.key not in registry.REGIME_FREE:
-            free = registry.best_plan(results, regime_free)
-            if free is None:
-                skipped.append((primary.score, market.info[code], primary.name, "시장 국면이 신규 매수를 허용하지 않습니다"))
-                continue
-            primary = free
-        seats = build_seats(market, code, i, results, regime)
-        if closed and (score := blend(seats)) < 0:
-            skipped.append((primary.score, market.info[code], primary.name, f"국면이 막힌 날은 좌석 평균 0 이상만 삽니다 (지금 {score:+.2f})"))
-            continue
-        rank = 0.6 * primary.score + 0.4 * (blend(seats) + 1.0) * 50.0
-        found.append((rank, market.info[code], i, results, primary, seats))
+        primary = registry.best_plan(results, shared_keys)
+        if primary is not None:
+            signalled += 1
+            if closed and primary.key not in registry.REGIME_FREE:
+                free = registry.best_plan(results, regime_free)
+                if free is None:
+                    skipped.append((primary.score, market.info[code], primary.name, "시장 국면이 신규 매수를 허용하지 않습니다"))
+                primary = free
+        if primary is not None:
+            seats = build_seats(market, code, i, results, regime)
+            if closed and (score := blend(seats)) < 0:
+                skipped.append((primary.score, market.info[code], primary.name, f"국면이 막힌 날은 좌석 평균 0 이상만 삽니다 (지금 {score:+.2f})"))
+                primary = None
+            else:
+                rank = 0.6 * primary.score + 0.4 * (blend(seats) + 1.0) * 50.0
+                found.append((rank, market.info[code], i, results, primary, seats))
+        if primary is None and (mine := registry.best_plan(results, own_keys)) is not None:
+            own_found.append((mine.score, market.info[code], i, results, mine))
     found.sort(key=lambda row: (-row[0], row[1].code))
+    chosen = found[: cfg.max_candidates]
+    if own_found:
+        own_found.sort(key=lambda row: (-row[0], row[1].code))
+        plan = own_found[0][4].plan  # 같은 날은 종목이 달라도 예산과 종목당 크기(자기자본 대비)가 같다
+        assert plan is not None and plan.own_budget_pct is not None and plan.risk_per_trade_pct is not None
+        spent = sum(p.qty * p.avg_price for p in portfolio.positions.values() if p.technique in registry.OWN_BUDGET)
+        size = equity * plan.risk_per_trade_pct / plan.risk_pct
+        fits = int((equity * plan.own_budget_pct - spent) / size + 0.5)  # 반 종목 넘게 남아야 한 종목을 산다(관문과 같은 기준)
+        if fits < 1:
+            _, info, _, _, mine = own_found[0]
+            skipped.append((mine.score, info, mine.name, f"{mine.name} 예산 {plan.own_budget_pct * 100:g}%를 다 썼습니다"))
+        for _, info, i, results, mine in own_found[: max(0, fits)]:
+            signalled += 1
+            chosen.append((mine.score, info, i, results, mine, build_seats(market, info.code, i, results, regime)))
 
     candidates: list[Candidate] = []
     blocked: list[tuple[StockInfo, str, str]] = []
     pending = _Pending(codes=set(pending_codes))
-    for rank, info, i, results, primary, seats in found[: cfg.max_candidates]:
+    for rank, info, i, results, primary, seats in chosen:
         feat = market.stocks[info.code]
         plan = primary.plan
         assert plan is not None
@@ -372,6 +404,10 @@ def prepare_cycle(
 
 def rules_entry(cand: Candidate) -> Decision:
     """규칙 위원회의 신규 매수 결론. 국면과 따로 움직이는 기법은 좌석 투표 없이 기법 신호로 정한다."""
+    if cand.primary.key in registry.OWN_BUDGET:
+        return rules_committee.decide_regime_free_entry(
+            cand.info.code, cand.info.name, cand.seats, cand.primary.name, note="좌석을 보지 않고 자기 예산 안에서만",
+            invalidation="코스피가 1년 고점 근처로 회복하면 다음 날 시가 청산, 그때까지 보유(비상 손절만)")
     if cand.primary.key in registry.REGIME_FREE:
         return rules_committee.decide_regime_free_entry(cand.info.code, cand.info.name, cand.seats, cand.primary.name)
     return rules_committee.decide_entry(cand.info.code, cand.info.name, cand.seats, cand.primary.name)
@@ -498,7 +534,7 @@ def finalize_cycle(
         intent = _intent_from_plan(cand, draft, gate.qty, gate.stop or cand.plan.stop, decision)
         record.intent_id = intent.id
         result.intents.append(intent)
-        pending.add(cand.info, gate)
+        pending.add(cand.info, gate, own=cand.plan.own_budget_pct is not None)
         buy_count += 1
         ev.append(Event("intent", f"다음 거래일 {ENTRY_KIND_LABEL[cand.plan.entry_type]} 계획 · 손절 {intent.stop:,}원",
                         cand.info.code, cand.info.name, cand.chain_id, qty=gate.qty, amount=gate.order_value))

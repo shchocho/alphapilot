@@ -13,7 +13,7 @@ from app.core.clock import now_kst
 from app.core.market_rules import CostModel
 from app.risk.limits import RiskLimits
 from app.store.db import KV
-from app.techniques.registry import ENTRY_KEYS
+from app.techniques.registry import DEFAULT_ENTRY_KEYS, ENTRY_KEYS
 
 AUTOMATION_LABELS: dict[int, str] = {0: "알림만", 1: "모두 승인", 2: "한도 안 자동", 3: "완전 자동"}
 STATE_LABELS: dict[str, str] = {"running": "가동 중", "paused": "일시정지", "stopped": "정지"}
@@ -35,7 +35,7 @@ class EngineSettings(BaseModel):
     ai_daily_budget_usd: float = Field(5.0, ge=0, le=500)
     max_candidates: int = Field(8, ge=1, le=30)
 
-    enabled_techniques: list[str] = Field(default_factory=lambda: list(ENTRY_KEYS))
+    enabled_techniques: list[str] = Field(default_factory=lambda: list(DEFAULT_ENTRY_KEYS))
     commission_rate: float = Field(0.00015, ge=0, le=0.01)
     sell_tax_rate: float = Field(0.0020, ge=0, le=0.01)
     slippage_rate: float = Field(0.0005, ge=0, le=0.02)

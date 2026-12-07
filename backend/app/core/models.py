@@ -75,12 +75,15 @@ class EntryPlan:
     trail_mult: float | None = 2.0  # 추적 손절: 최고 종가 − trail_mult × ATR
     exit_on_next_open: bool = False
     max_hold_days: int | None = None
-    exit_rule: str | None = None  # "close_below_sma50" | "close_below_low10" | "close_above_prev_close"
+    exit_rule: str | None = None  # "close_below_sma50" | "close_below_low10" | "close_above_prev_close" | "index_recovered"
     # 국면과 따로 움직이는 기법(과매도 반등): 국면 관문을 건너뛰고, 총 노출 상한을 최소 이 값으로 본다
     regime_exempt_cap: float | None = None
     # 기법이 정한 손절 한도·거래당 위험. 비어 있으면 RiskLimits 값(비상 손절을 멀리 두는 기법용)
     max_stop_pct: float | None = None
     risk_per_trade_pct: float | None = None
+    # 자기 예산을 쓰는 기법(하락 적립): 이 기법으로 산 종목의 매수 금액 합계 상한(자기자본 대비).
+    # 국면 관문·보유 종목 수·열린 위험·국면 노출 한도 대신 이 예산만 본다(현금·종목당·업종 한도는 그대로)
+    own_budget_pct: float | None = None
 
     @property
     def risk_per_share(self) -> float:

@@ -61,15 +61,18 @@ def decide_entry(code: str, name: str, seats: list[Signal], technique_name: str)
                     dissent=dissent, source="rules", votes=tally)
 
 
-def decide_regime_free_entry(code: str, name: str, seats: list[Signal], technique_name: str) -> Decision:
+def decide_regime_free_entry(
+    code: str, name: str, seats: list[Signal], technique_name: str, *,
+    note: str = "국면이 막힌 날은 좌석 평균 0 이상만 후보",
+    invalidation: str = "종가가 전날보다 오르면 다음 날 시가 청산, 최대 보유일·비상 손절",
+) -> Decision:
     """국면과 따로 움직이는 기법(과매도 반등)의 매수 결론. 떨어질 때 사는 기법이라 추세·국면 좌석은 늘 약세로 보이므로
     투표하지 않고 기법 신호로 '보통' 확신 매수한다. 크기는 관문이 기법의 위험·노출 한도로 정한다(docs/research/09)."""
     return Decision(
         code, name, "entry", "BUY", "medium",
-        thesis=f"{technique_name} 신호. 투표 없이 규칙으로 삽니다(국면이 막힌 날은 좌석 평균 0 이상만 후보)",
+        thesis=f"{technique_name} 신호. 투표 없이 규칙으로 삽니다({note})",
         key_risks=[s.summary for s in seats if s.stance == "bearish"][:3],
-        invalidation="종가가 전날보다 오르면 다음 날 시가 청산, 최대 보유일·비상 손절",
-        dissent=_sentence(seats, "bearish"), source="rules", votes=votes(seats),
+        invalidation=invalidation, dissent=_sentence(seats, "bearish"), source="rules", votes=votes(seats),
     )
 
 

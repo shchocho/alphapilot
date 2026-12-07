@@ -38,7 +38,7 @@ function DashboardView({ d, status }: { d: Dashboard; status: Status | undefined
           <Passbook book={d.passbook} />
           <EquityPanel d={d} />
         </div>
-        <Watch positions={d.watch} max={d.risk.max_positions} className="min-[1400px]:col-start-2 min-[1400px]:self-start" />
+        <Watch positions={d.watch} used={d.risk.positions} max={d.risk.max_positions} className="min-[1400px]:col-start-2 min-[1400px]:self-start" />
       </div>
     </div>
   );
@@ -205,7 +205,7 @@ function Approvals({ pendingCount, stable, plans, className }: { pendingCount: n
 
 // ── 감시 중인 조건 ──────────────────────────────────────────────────────
 
-function Watch({ positions, max, className }: { positions: PositionRow[]; max: number; className?: string }) {
+function Watch({ positions, used, max, className }: { positions: PositionRow[]; used: number; max: number; className?: string }) {
   return (
     <Panel
       className={className}
@@ -213,7 +213,7 @@ function Watch({ positions, max, className }: { positions: PositionRow[]; max: n
         <>
           감시 중인 조건{" "}
           <span className="num text-body-sm font-normal text-ink-muted">
-            보유 {positions.length}/{max}종목
+            보유 {used}/{max}종목{positions.length > used ? ` · 하락 적립 ${positions.length - used}종목` : ""}
           </span>
         </>
       }
