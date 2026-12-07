@@ -567,8 +567,8 @@ export interface SettingsView {
   };
   ai: { configured: boolean; usage: { day: string; cost_usd: number; calls: number }[] };
   broker: {
-    mock: { configured: boolean; base_url: string };
-    live: { configured: boolean; base_url: string; allowed_by_server: boolean };
+    mock: { configured: boolean; base_url: string; runner_available: boolean };
+    live: { configured: boolean; base_url: string; allowed_by_server: boolean; runner_available: boolean };
     runner_available: boolean;
   };
   data: { source: string; day: string | null; stocks: number; refreshed_at: string | null };

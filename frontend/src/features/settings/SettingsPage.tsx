@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { toast } from "sonner";
-import { Badge, Button, cx, ErrorState, Field, Notice, PageHeader, Panel, Select, SkeletonRows, TD, TDR, TextInput, TH, THR, type Tone } from "@/components/ui";
+import { Badge, Button, cx, ErrorState, Field, Modal, Notice, PageHeader, Panel, Select, SkeletonRows, TD, TDR, TextInput, TH, THR, type Tone } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { dayDots, num, pct, won } from "@/lib/format";
 import { CONVICTION, DATA_SOURCE } from "@/lib/labels";
@@ -52,17 +52,29 @@ interface TestResult {
   token_expires_at?: string;
 }
 
+const ENV_NAME = { sim: "시뮬레이션", mock: "모의투자", live: "실전" } as const;
+const LIVE_PHRASE = "실전 매매를 시작합니다"; // 서버 EngineService.LIVE_CONFIRM_PHRASE와 같아야 한다
+
 function EnvPanel({ view }: { view: SettingsView }) {
   const elevated = useElevated();
   const [busy, setBusy] = useState(false);
   const env = view.engine.env;
 
-  const toSim = async () => {
+  const mock = view.broker.mock;
+  const live = view.broker.live;
+  const [liveOpen, setLiveOpen] = useState(false);
+  const [phrase, setPhrase] = useState("");
+  // 서버의 실전 전환 조건(EngineService.switch_env)과 같은 순서
+  const liveBlocked = [!live.configured && "실전 키 없음", !live.allowed_by_server && "서버 허용(ALLOW_LIVE_TRADING) 없음", !live.runner_available && "실전 주문 닫힘"].filter(Boolean);
+
+  const switchTo = async (target: "sim" | "mock" | "live", confirm = "") => {
     setBusy(true);
     try {
-      await elevated(() => api.post("/api/settings/env", { env: "sim", confirm: "" }));
-      toast.success("시뮬레이션으로 바꿨습니다. 엔진은 정지 상태입니다");
+      await elevated(() => api.post("/api/settings/env", { env: target, confirm }));
+      toast.success(`${ENV_NAME[target]}${target === "sim" ? "으로" : "로"} 바꿨습니다. 엔진은 정지 상태입니다${target === "sim" ? "" : ". 위 상태 띠에서 엔진을 켜세요"}`);
       refreshAll();
+      setLiveOpen(false);
+      setPhrase("");
     } catch (e) {
       notifyError(e);
     } finally {
@@ -75,12 +87,25 @@ function EnvPanel({ view }: { view: SettingsView }) {
       <div className="grid gap-3 lg:grid-cols-3">
         <EnvCard title="시뮬레이션" active={env === "sim"} tone="neutral" lines={["지난 일봉으로 가상 계좌를 굴립니다.", "증권사에 주문이 나가지 않습니다."]}>
           {env !== "sim" && (
-            <Button size="sm" busy={busy} onClick={() => void toSim()}>
+            <Button size="sm" busy={busy} onClick={() => void switchTo("sim")}>
               시뮬레이션으로 바꾸기
             </Button>
           )}
         </EnvCard>
-        <BrokerCard title="모의투자" env="mock" active={env === "mock"} tone="outline" configured={view.broker.mock.configured} baseUrl={view.broker.mock.base_url} keyPrefix="KIWOOM_MOCK" lines={["키움 모의투자 서버에 가상 주문을 냅니다.", "실제 돈은 움직이지 않습니다."]} />
+        <BrokerCard title="모의투자" env="mock" active={env === "mock"} tone="outline" configured={view.broker.mock.configured} baseUrl={view.broker.mock.base_url} keyPrefix="KIWOOM_MOCK" lines={["키움 모의투자 서버에 가상 주문을 냅니다.", "실제 돈은 움직이지 않습니다."]}>
+          {env !== "mock" && mock.runner_available && (
+            <div className="space-y-1 border-t border-divider pt-2">
+              <Button size="sm" busy={busy} disabled={!mock.configured} onClick={() => void switchTo("mock")}>
+                모의투자로 바꾸기
+              </Button>
+              <p className="num text-label text-ink-muted">
+                {mock.configured
+                  ? `바꾸면 엔진이 정지하고, 자동화는 '모두 승인'으로 돌아갑니다. 운용 금액은 키움 주문가능금액과 시작 자금 설정(${won(view.engine.sim_initial_cash)}) 중 작은 값으로 시작합니다.`
+                  : "모의투자 키를 넣은 뒤에 바꿀 수 있습니다."}
+              </p>
+            </div>
+          )}
+        </BrokerCard>
         <BrokerCard
           title="실전"
           env="live"
@@ -89,9 +114,49 @@ function EnvPanel({ view }: { view: SettingsView }) {
           configured={view.broker.live.configured}
           baseUrl={view.broker.live.base_url}
           keyPrefix="KIWOOM_LIVE"
-          lines={["내 키움 계좌에 실제 주문을 냅니다.", view.broker.live.allowed_by_server ? "서버에서 실전 전환을 허용해 둔 상태입니다." : "서버 환경변수 ALLOW_LIVE_TRADING=true가 있어야 전환할 수 있습니다."]}
-        />
+          lines={[
+            "내 키움 계좌에 실제 주문을 냅니다.",
+            view.broker.live.allowed_by_server ? "서버에서 실전 전환을 허용해 둔 상태입니다." : "서버 환경변수 ALLOW_LIVE_TRADING=true가 있어야 전환할 수 있습니다.",
+            ...(view.broker.live.runner_available ? [] : ["실전 주문은 아직 닫혀 있습니다. 모의투자에서 주문과 체결을 검증한 뒤에 엽니다."]),
+          ]}
+        >
+          {env !== "live" && (
+            <div className="space-y-1 border-t border-divider pt-2">
+              <Button size="sm" busy={busy} disabled={liveBlocked.length > 0} onClick={() => setLiveOpen(true)}>
+                실전으로 바꾸기
+              </Button>
+              <p className="text-label text-ink-muted">
+                {liveBlocked.length > 0 ? `지금은 바꿀 수 없습니다: ${liveBlocked.join(" · ")}` : "바꾸면 엔진이 정지하고, 내 계좌의 실제 돈으로 주문이 나갑니다. 확인 문구를 한 번 더 묻습니다."}
+              </p>
+            </div>
+          )}
+        </BrokerCard>
       </div>
+      <Modal
+        open={liveOpen}
+        onOpenChange={(next) => {
+          if (!next) setPhrase("");
+          setLiveOpen(next);
+        }}
+        title="실전으로 바꾸기"
+        description="내 키움 계좌의 실제 돈으로 주문이 나갑니다. 바꾸면 엔진은 정지하고, 자동화는 '모두 승인'으로 돌아갑니다."
+      >
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (phrase.trim() === LIVE_PHRASE) void switchTo("live", LIVE_PHRASE);
+          }}
+        >
+          <Field label={`확인하려면 '${LIVE_PHRASE}'라고 입력하세요`}>{(p) => <TextInput {...p} value={phrase} onChange={(e) => setPhrase(e.target.value)} autoComplete="off" data-autofocus />}</Field>
+          <div className="flex justify-end gap-2">
+            <Button onClick={() => setLiveOpen(false)}>취소</Button>
+            <Button type="submit" variant="danger" busy={busy} disabled={phrase.trim() !== LIVE_PHRASE}>
+              실전으로 바꾸기
+            </Button>
+          </div>
+        </form>
+      </Modal>
       {!view.broker.runner_available && (
         <div className="mt-3">
           <Notice tone="warning">
@@ -122,7 +187,7 @@ function EnvCard({ title, active, tone, lines, children }: { title: string; acti
   );
 }
 
-function BrokerCard({ title, env, active, tone, configured, baseUrl, keyPrefix, lines }: { title: string; env: "mock" | "live"; active: boolean; tone: Tone; configured: boolean; baseUrl: string; keyPrefix: string; lines: string[] }) {
+function BrokerCard({ title, env, active, tone, configured, baseUrl, keyPrefix, lines, children }: { title: string; env: "mock" | "live"; active: boolean; tone: Tone; configured: boolean; baseUrl: string; keyPrefix: string; lines: string[]; children?: React.ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<TestResult | null>(null);
   const source = useBrokerKeys().data?.[env] ?? null;
@@ -168,6 +233,7 @@ function BrokerCard({ title, env, active, tone, configured, baseUrl, keyPrefix, 
             )}
           </p>
         )}
+        {children}
       </div>
     </EnvCard>
   );
