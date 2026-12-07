@@ -39,6 +39,7 @@ class BacktestResult:
     fills: list[Fill] = field(default_factory=list)
     rejected: list[dict[str, Any]] = field(default_factory=list)  # 탈락·거부·미체결 목록
     summary: dict[str, Any] = field(default_factory=dict)
+    holdings: list[dict[str, Any]] = field(default_factory=list)  # 끝날 때 보유 종목(마지막 종가로 평가, 매도 비용 전)
     halted_on: date | None = None
     elapsed_sec: float = 0.0
 
@@ -60,6 +61,7 @@ class BacktestResult:
             "rejected": self.rejected[-max_rejected:],
             "rejected_total": len(self.rejected),
             "summary": self.summary,
+            "holdings": self.holdings,
             "halted_on": self.halted_on.isoformat() if self.halted_on else None,
             "elapsed_sec": round(self.elapsed_sec, 2),
         }
@@ -136,5 +138,12 @@ def run_backtest(
     result.summary = metrics.summarize(result.dates, result.equity, result.benchmark, sells, result.exposure)
     result.summary["open_positions"] = len(portfolio.positions)
     result.summary["final_cash"] = portfolio.cash
+    for pos in portfolio.positions.values():
+        price = last_price.get(pos.code, pos.avg_price)
+        result.holdings.append({
+            "code": pos.code, "name": pos.name, "technique": pos.technique, "opened_on": pos.opened_on.isoformat(),
+            "hold_days": pos.days_held, "qty": pos.qty, "avg_price": round(pos.avg_price), "price": round(price),
+            "pnl": round((price - pos.avg_price) * pos.qty), "pnl_pct": round(price / pos.avg_price - 1, 5) if pos.avg_price > 0 else 0.0,
+        })
     result.elapsed_sec = time.perf_counter() - began
     return result

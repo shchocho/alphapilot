@@ -515,6 +515,8 @@ export interface BacktestResult {
   rejected: { day: string; code: string | null; name: string | null; stage: string; reason: string }[];
   rejected_total: number;
   summary: BacktestSummary;
+  /** 끝날 때 보유 종목(마지막 종가로 평가). 이 항목이 생기기 전에 돌린 실행에는 없다. */
+  holdings?: { code: string; name: string; technique: string; opened_on: string; hold_days: number; qty: number; avg_price: number; price: number; pnl: number; pnl_pct: number }[];
   halted_on: string | null;
   elapsed_sec: number;
 }

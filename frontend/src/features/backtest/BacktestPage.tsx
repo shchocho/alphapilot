@@ -10,6 +10,7 @@ import { stepDigits } from "@/lib/chartmath";
 import { dayDots, num, pct, won, wonExact, wonShort, wonSigned } from "@/lib/format";
 import { DATA_SOURCE, FILL_REASON } from "@/lib/labels";
 import { notifyError, queryClient, useBacktest, useBacktests, useSettings } from "@/lib/queries";
+import { buyOutcomes } from "@/lib/trades";
 import type { BacktestResult, SettingsView } from "@/lib/types";
 
 export default function BacktestPage() {
@@ -144,9 +145,7 @@ function ResultView({ r, view }: { r: BacktestResult; view: SettingsView | undef
   const s = r.summary;
   const costs = r.params.costs;
   const techniqueName = (key: string) => view?.options.techniques.find((t) => t.key === key)?.name ?? key;
-  const sells = useMemo(() => r.trades.filter((t) => t.side === "sell").reverse(), [r.trades]);
   const rejected = useMemo(() => [...r.rejected].reverse(), [r.rejected]);
-  const [sellLimit, setSellLimit] = useState(15);
   const [rejectLimit, setRejectLimit] = useState(8);
 
   return (
@@ -256,6 +255,8 @@ function ResultView({ r, view }: { r: BacktestResult; view: SettingsView | undef
           label={`전략의 고점 대비 낙폭. 가장 깊은 곳 ${pct(s.max_drawdown.pct, 1)}.`}
         />
       </Panel>
+
+      <Positions r={r} techniqueName={techniqueName} />
 
       <MonthlyTable monthly={r.monthly} />
 
@@ -370,26 +371,168 @@ function ResultView({ r, view }: { r: BacktestResult; view: SettingsView | undef
           )}
         </Panel>
       </div>
+    </>
+  );
+}
 
-      <Panel title={<span className="num">판 거래 {num(sells.length)}건</span>} bodyClassName="">
-        {sells.length === 0 ? (
-          <Empty title="판 거래가 없습니다" />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-160">
+/** 종목 한눈에 보기: 끝날 때 들고 있는 종목, 산 종목, 판 종목. 돈이 지금 어디에 있고 어디서 벌고 잃었는지를 한 구역에서 본다. */
+function Positions({ r, techniqueName }: { r: BacktestResult; techniqueName: (key: string) => string }) {
+  const outcomes = useMemo(() => buyOutcomes(r.trades), [r.trades]);
+  const buys = useMemo(() => r.trades.filter((t) => t.side === "buy").reverse(), [r.trades]);
+  const sells = useMemo(() => r.trades.filter((t) => t.side === "sell").reverse(), [r.trades]);
+  const held = useMemo(() => (r.holdings ? [...r.holdings].sort((a, b) => b.pnl - a.pnl) : null), [r.holdings]);
+  const [buyLimit, setBuyLimit] = useState(8);
+  const [sellLimit, setSellLimit] = useState(8);
+  const stillHeld = buys.filter((t) => outcomes.get(t) === null).length;
+  const unrealized = held?.reduce((acc, h) => acc + h.pnl, 0) ?? null;
+  const realized = sells.reduce((acc, t) => acc + (t.pnl ?? 0), 0);
+  const H3 = "px-3 pt-4 pb-1 text-body-sm font-semibold text-ink sm:px-4";
+  const stock = (code: string, name: string, sub: string) => (
+    <td className={cx(TD, "wrap-anywhere")}>
+      <Link to={`/stocks/${code}`} className="text-ink no-underline hover:underline">
+        {name}
+      </Link>
+      <span className="block text-label text-ink-muted">{sub}</span>
+    </td>
+  );
+  const more = (shown: number, total: number, onMore: () => void) =>
+    total > shown && (
+      <div className="flex items-center justify-between gap-3 px-3 py-2 sm:px-4">
+        <p className="num text-label text-ink-muted">
+          최근 {num(shown)}건 표시 · 전체 {num(total)}건
+        </p>
+        <Button size="sm" onClick={onMore}>
+          더 보기
+        </Button>
+      </div>
+    );
+
+  return (
+    <Panel title="종목 한눈에 보기" actions={<span className="num text-label text-ink-muted">{dayDots(r.end)} 종가 기준</span>} bodyClassName="">
+      <dl className="num grid divide-y divide-divider border-b border-divider sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        <div className="px-3 py-3 sm:px-4">
+          <dt className="text-label text-ink-muted">지금 보유</dt>
+          <dd className="text-h6 font-semibold text-ink">{num(held?.length ?? r.summary.open_positions)}종목</dd>
+          <dd className="text-body-sm text-ink-secondary">{held === null ? "평가손익은 다시 돌리면 보입니다" : held.length === 0 ? "모두 현금" : <Delta value={unrealized}>{wonSigned(unrealized)} 평가손익</Delta>}</dd>
+        </div>
+        <div className="px-3 py-3 sm:px-4">
+          <dt className="text-label text-ink-muted">산 종목</dt>
+          <dd className="text-h6 font-semibold text-ink">{num(buys.length)}건</dd>
+          <dd className="text-body-sm text-ink-secondary">그중 {num(stillHeld)}건 보유 중</dd>
+        </div>
+        <div className="px-3 py-3 sm:px-4">
+          <dt className="text-label text-ink-muted">판 종목</dt>
+          <dd className="text-h6 font-semibold text-ink">{num(sells.length)}건</dd>
+          <dd className="text-body-sm text-ink-secondary">{sells.length > 0 ? <Delta value={realized}>{wonSigned(realized)} 실현손익</Delta> : "실현손익 없음"}</dd>
+        </div>
+      </dl>
+
+      <h3 className={H3}>지금 보유{held ? ` ${num(held.length)}종목` : ""}</h3>
+      {held === null ? (
+        <p className="px-3 pb-3 text-body-sm text-ink-secondary sm:px-4">이 실행은 보유 종목을 저장하기 전에 돌린 것입니다. 같은 조건으로 다시 돌리면 종목과 평가손익이 보입니다.</p>
+      ) : held.length === 0 ? (
+        <p className="px-3 pb-3 text-body-sm text-ink-secondary sm:px-4">끝날 때 들고 있는 종목이 없습니다. 모두 현금입니다.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full sm:min-w-160">
+            <thead>
+              <tr>
+                <th scope="col" className={TH}>
+                  종목 · 기법
+                </th>
+                <th scope="col" className={TH}>
+                  산 날 · 보유
+                </th>
+                <th scope="col" className={cx(THR, "max-sm:hidden")}>
+                  수량
+                </th>
+                <th scope="col" className={cx(THR, "max-sm:hidden")}>
+                  산 값 → 지금 값
+                </th>
+                <th scope="col" className={THR}>
+                  평가손익
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {held.map((h) => (
+                <tr key={h.code}>
+                  {stock(h.code, h.name, techniqueName(h.technique))}
+                  <td className={cx(TD, "num text-ink-secondary")}>
+                    <span className="whitespace-nowrap">{dayDots(h.opened_on)}</span>
+                    <span className="max-sm:hidden"> · </span>
+                    <span className="whitespace-nowrap max-sm:block">{h.hold_days}일</span>
+                  </td>
+                  <td className={cx(TDR, "max-sm:hidden")}>{num(h.qty)}</td>
+                  <td className={cx(TDR, "max-sm:hidden")}>
+                    {num(h.avg_price)} → {num(h.price)}
+                  </td>
+                  <td className={TDR}>
+                    <Delta value={h.pnl}>
+                      {wonSigned(h.pnl)} <span className="max-sm:block">({pct(h.pnl_pct, 1)})</span>
+                    </Delta>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="px-3 py-2 text-label text-ink-muted sm:px-4">평가손익은 마지막 종가로 셌고, 팔 때 드는 수수료와 세금은 빼지 않았습니다.</p>
+        </div>
+      )}
+
+      <div className="grid border-t border-divider xl:grid-cols-2 xl:divide-x xl:divide-divider">
+        <div>
+          <h3 className={H3}>산 종목 {num(buys.length)}건</h3>
+          {buys.length === 0 ? (
+            <p className="px-3 pb-3 text-body-sm text-ink-secondary sm:px-4">이 기간에는 산 종목이 없습니다.</p>
+          ) : (
+            <table className="w-full">
+              <thead>
+                <tr>
+                  <th scope="col" className={TH}>
+                    산 날
+                  </th>
+                  <th scope="col" className={TH}>
+                    종목 · 기법
+                  </th>
+                  <th scope="col" className={THR}>
+                    금액
+                  </th>
+                  <th scope="col" className={THR}>
+                    결과
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {buys.slice(0, buyLimit).map((t, i) => {
+                  const result = outcomes.get(t) ?? null;
+                  return (
+                    <tr key={`${t.day}-${t.code}-${i}`} className="align-top">
+                      <td className={cx(TD, "num whitespace-nowrap text-ink-secondary")}>{dayDots(t.day)}</td>
+                      {stock(t.code, t.name, `${techniqueName(t.technique)} · ${FILL_REASON[t.reason] ?? t.reason}`)}
+                      <td className={TDR}>{wonShort(t.qty * t.price)}</td>
+                      <td className={TDR}>{result === null ? "보유 중" : <Delta value={result}>{pct(result, 1)}</Delta>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+          {more(Math.min(buyLimit, buys.length), buys.length, () => setBuyLimit((v) => v + 40))}
+        </div>
+        <div className="border-t border-divider xl:border-t-0">
+          <h3 className={H3}>판 종목 {num(sells.length)}건</h3>
+          {sells.length === 0 ? (
+            <p className="px-3 pb-3 text-body-sm text-ink-secondary sm:px-4">이 기간에는 판 종목이 없습니다.</p>
+          ) : (
+            <table className="w-full">
               <thead>
                 <tr>
                   <th scope="col" className={TH}>
                     판 날
                   </th>
                   <th scope="col" className={TH}>
-                    종목
-                  </th>
-                  <th scope="col" className={TH}>
-                    기법 · 판 이유
-                  </th>
-                  <th scope="col" className={THR}>
-                    보유
+                    종목 · 판 이유 · 보유
                   </th>
                   <th scope="col" className={THR}>
                     손익
@@ -398,22 +541,14 @@ function ResultView({ r, view }: { r: BacktestResult; view: SettingsView | undef
               </thead>
               <tbody>
                 {sells.slice(0, sellLimit).map((t, i) => (
-                  <tr key={`${t.day}-${t.code}-${i}`}>
-                    <td className={cx(TD, "num whitespace-nowrap")}>{dayDots(t.day)}</td>
-                    <td className={cx(TD, "whitespace-nowrap")}>
-                      <Link to={`/stocks/${t.code}`} className="text-ink no-underline hover:underline">
-                        {t.name}
-                      </Link>
-                    </td>
-                    <td className={cx(TD, "text-ink-secondary")}>
-                      {techniqueName(t.technique)} · {FILL_REASON[t.reason] ?? t.reason}
-                    </td>
-                    <td className={TDR}>{t.hold_days !== null ? `${t.hold_days}일` : ""}</td>
+                  <tr key={`${t.day}-${t.code}-${i}`} className="align-top">
+                    <td className={cx(TD, "num whitespace-nowrap text-ink-secondary")}>{dayDots(t.day)}</td>
+                    {stock(t.code, t.name, `${techniqueName(t.technique)} · ${FILL_REASON[t.reason] ?? t.reason}${t.hold_days !== null ? ` · ${t.hold_days}일` : ""}`)}
                     <td className={TDR}>
                       {t.pnl !== null && (
                         <Delta value={t.pnl}>
                           {wonSigned(t.pnl)}
-                          {t.pnl_pct !== null && <> ({pct(t.pnl_pct, 1)})</>}
+                          {t.pnl_pct !== null && <span className="block">{pct(t.pnl_pct, 1)}</span>}
                         </Delta>
                       )}
                     </td>
@@ -421,20 +556,11 @@ function ResultView({ r, view }: { r: BacktestResult; view: SettingsView | undef
                 ))}
               </tbody>
             </table>
-            {sells.length > sellLimit && (
-              <div className="flex items-center justify-between gap-3 px-4 py-2">
-                <p className="num text-label text-ink-muted">
-                  최근 {num(sellLimit)}건 표시 · 전체 {num(sells.length)}건
-                </p>
-                <Button size="sm" onClick={() => setSellLimit((v) => v + 50)}>
-                  더 보기
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-      </Panel>
-    </>
+          )}
+          {more(Math.min(sellLimit, sells.length), sells.length, () => setSellLimit((v) => v + 40))}
+        </div>
+      </div>
+    </Panel>
   );
 }
 

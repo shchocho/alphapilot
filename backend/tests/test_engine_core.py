@@ -429,6 +429,21 @@ def test_backtest_output_serialises_with_summary_and_rejections(backtest):
     assert data["summary"]["trades"]["trades"] == sum(1 for f in result.fills if f.side == "sell")
 
 
+def test_backtest_lists_what_is_still_held_at_the_end_valued_at_the_last_close(backtest):
+    full, market = backtest
+    last_buy = max(f.day for f in full.fills if f.side == "buy")
+    result = run_backtest(market, compute_regime(market), EngineConfig(), end=last_buy, initial_cash=50_000_000)
+    net: dict[str, int] = {}
+    for f in result.fills:
+        net[f.code] = net.get(f.code, 0) + (f.qty if f.side == "buy" else -f.qty)
+    held = result.to_dict()["holdings"]
+    assert held and {h["code"]: h["qty"] for h in held} == {c: q for c, q in net.items() if q > 0}
+    assert result.summary["final_cash"] + sum(h["qty"] * h["price"] for h in held) == pytest.approx(result.equity[-1], abs=len(held))
+    for h in held:
+        assert h["pnl"] == pytest.approx((h["price"] - h["avg_price"]) * h["qty"], abs=h["qty"])  # 원 단위 반올림
+        assert h["opened_on"] <= last_buy.isoformat() and h["technique"] and h["hold_days"] >= 0
+
+
 def test_backtest_period_can_be_restricted(backtest):
     _, market = backtest
     start, end = market.calendar[400], market.calendar[450]
