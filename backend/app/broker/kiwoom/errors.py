@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
+
 RATE_CODES = frozenset({1700, 1701, 1702})
 AUTH_RETRY_CODES = frozenset({8005, 8031, 8103})  # 토큰 재확인·재발급 후 1회 재시도
 CREDENTIAL_CODES = frozenset({8001, 8002, 8011, 8012, 8020})
 MODE_MISMATCH_CODES = frozenset({8030, 8031})
 IP_CODES = frozenset({8010, 8040, 8050})
 MOCK_UNSUPPORTED = 8104
+SYSTEM_ERROR = re.compile(r"\(-\d{2,4}:")  # '[2000](-994:fail to sendReceive:WINGSJ)': 키움 안쪽 통신 오류. 업무 거부('(RC5006:')와 다르다
 
 # 화면에 보여줄 해결 방법
 HINTS: dict[int, str] = {
@@ -47,9 +50,15 @@ class KiwoomNotConfigured(KiwoomError):
     """앱키가 설정되지 않음."""
 
 
+class KiwoomSystemError(KiwoomError):
+    """키움 안쪽 통신 오류(음수 세부 코드). 요청이 처리됐는지 알 수 없다: 조회는 다시 묻고, 주문은 조회로 확인한다."""
+
+
 def classify(code: int | None, message: str, *, api_id: str, http_status: int) -> KiwoomError:
     if http_status == 429 or (code in RATE_CODES):
         return KiwoomRateLimited(message or "호출 한도 초과", code=code, api_id=api_id, http_status=http_status)
     if http_status == 401 or code in AUTH_RETRY_CODES | CREDENTIAL_CODES | IP_CODES | MODE_MISMATCH_CODES:
         return KiwoomAuthError(message or "인증 실패", code=code, api_id=api_id, http_status=http_status)
+    if SYSTEM_ERROR.search(message or ""):
+        return KiwoomSystemError(message, code=code, api_id=api_id, http_status=http_status)
     return KiwoomError(message or "키움 API 오류", code=code, api_id=api_id, http_status=http_status)

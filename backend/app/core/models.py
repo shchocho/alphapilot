@@ -249,6 +249,7 @@ class Intent:
     order_price: int | None = None  # 지정가(시장가는 None)
     sent_at: str | None = None  # 주문을 보낸 시각(ISO)
     filled_qty: int = 0  # 지금까지 체결 조회로 확인해 장부에 적은 수량
+    resends: int = 0  # 접수가 확인되지 않아 다시 보낸 횟수(한 번까지)
     filled_amount: int = 0  # 그 금액(수량 × 체결가의 합)
     exit_kind: str | None = None  # 보호 청산 사유: stop · trail_stop · target · next_open_exit · time_exit
 

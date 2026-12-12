@@ -15,7 +15,13 @@ from app.broker.base import BrokerOrder, OrderRequest
 from app.broker.kiwoom import parsing as kw
 from app.broker.kiwoom.broker import KiwoomBroker
 from app.broker.kiwoom.client import BASE_URL, KiwoomClient, RateLimiter, Token
-from app.broker.kiwoom.errors import KiwoomAuthError, KiwoomError, KiwoomNotConfigured, KiwoomRateLimited
+from app.broker.kiwoom.errors import (
+    KiwoomAuthError,
+    KiwoomError,
+    KiwoomNotConfigured,
+    KiwoomRateLimited,
+    KiwoomSystemError,
+)
 from app.core.clock import kst
 
 MOCK = BASE_URL["mock"]
@@ -229,6 +235,30 @@ async def test_rate_limit_gives_up_after_bounded_retries():
 
 
 @respx.mock
+async def test_query_glitches_are_asked_again_after_a_short_wait():
+    respx.post(f"{MOCK}/oauth2/token").respond(json=TOKEN_BODY)
+    route = respx.post(f"{MOCK}/api/dostk/acnt").mock(side_effect=[
+        httpx.ConnectError("reset"),
+        httpx.Response(200, json={"return_code": 20, "return_msg": "[2000](-994:fail to sendReceive:WINGSJ)"}),
+        httpx.Response(200, json={"entr": "000000001000000", **OK}),
+    ])
+    client, sleep = make_client()
+    resp = await client.request("kt00001", "/api/dostk/acnt", {"qry_tp": "3"})
+    assert resp.body["entr"] == "000000001000000"
+    assert route.call_count == 3 and sleep.calls == [2.0, 4.0]
+
+
+@respx.mock
+async def test_query_glitches_give_up_after_two_more_tries():
+    respx.post(f"{MOCK}/oauth2/token").respond(json=TOKEN_BODY)
+    route = respx.post(f"{MOCK}/api/dostk/acnt").respond(json={"return_code": 20, "return_msg": "[2000](-994:fail to sendReceive:WINGSJ)"})
+    client, _ = make_client()
+    with pytest.raises(KiwoomSystemError):
+        await client.request("kt00001", "/api/dostk/acnt", {"qry_tp": "3"})
+    assert route.call_count == 3
+
+
+@respx.mock
 async def test_pagination_reads_headers_and_echoes_next_key():
     respx.post(f"{MOCK}/oauth2/token").respond(json=TOKEN_BODY)
     route = respx.post(f"{MOCK}/api/dostk/acnt").mock(side_effect=[
@@ -343,6 +373,15 @@ async def test_order_timeout_is_ambiguous_and_never_resent():
 async def test_rate_limited_order_is_ambiguous_and_never_resent():
     respx.post(f"{MOCK}/oauth2/token").respond(json=TOKEN_BODY)
     route = respx.post(f"{MOCK}/api/dostk/ordr").respond(status_code=429, json={"return_code": 5, "return_msg": "초과"})
+    result = await KiwoomBroker(make_client()[0]).place_order(OrderRequest("005930", "buy", 1))
+    assert not result.ok and result.ambiguous
+    assert route.call_count == 1
+
+
+@respx.mock
+async def test_kiwoom_glitch_on_an_order_is_ambiguous_and_never_resent():
+    respx.post(f"{MOCK}/oauth2/token").respond(json=TOKEN_BODY)
+    route = respx.post(f"{MOCK}/api/dostk/ordr").respond(json={"return_code": 20, "return_msg": "[2000](-994:fail to sendReceive:WINGSJ)"})
     result = await KiwoomBroker(make_client()[0]).place_order(OrderRequest("005930", "buy", 1))
     assert not result.ok and result.ambiguous
     assert route.call_count == 1

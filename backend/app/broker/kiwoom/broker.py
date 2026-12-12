@@ -24,7 +24,7 @@ from app.broker.base import (
 )
 from app.broker.kiwoom import parsing as kw
 from app.broker.kiwoom.client import KiwoomClient
-from app.broker.kiwoom.errors import KiwoomError, KiwoomRateLimited
+from app.broker.kiwoom.errors import KiwoomError, KiwoomRateLimited, KiwoomSystemError
 from app.data.provider import clean_bars, empty_bars
 from app.indicators.features import Fundamentals
 
@@ -138,6 +138,8 @@ class KiwoomBroker:
             return OrderResult(False, message="응답을 받지 못했습니다. 미체결·체결 조회로 접수 여부를 확인합니다", ambiguous=True)
         except KiwoomRateLimited as exc:
             return OrderResult(False, message=f"호출 한도 초과: {exc}", ambiguous=True)
+        except KiwoomSystemError as exc:
+            return OrderResult(False, message=f"키움 내부 통신 오류: {exc}", ambiguous=True)
         except KiwoomError as exc:
             hint = f" ({exc.hint})" if exc.hint else ""
             return OrderResult(False, message=f"{exc}{hint}")

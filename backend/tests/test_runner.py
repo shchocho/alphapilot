@@ -321,13 +321,13 @@ async def test_next_open_exit_goes_out_at_nine_without_a_quote(svc, server, monk
 
 # ── 애매한 응답·거부·정지 ─────────────────────────────────────────────────────
 
-async def test_ambiguous_order_is_never_resent_and_is_found_by_lookup(svc, server, monkeypatch):
+async def test_ambiguous_order_is_not_resent_at_once_and_is_found_by_lookup(svc, server, monkeypatch):
     hold(svc, "000010", qty=3)
     sell = plan(svc, "000010", side="sell", qty=3, source="committee")
     server.timeout = "accepted"
     await svc.broker_tick(at(monkeypatch, svc, 9, 1))
     assert intent(svc, sell)[1]["order_state"] == "unknown"
-    assert any("다시 보내지 않고" in s for s in ledger(svc, "error"))
+    assert any("바로 다시 보내지 않고" in s for s in ledger(svc, "error"))
 
     await svc.broker_tick(at(monkeypatch, svc, 9, 2))
     status, body = intent(svc, sell)
@@ -335,16 +335,42 @@ async def test_ambiguous_order_is_never_resent_and_is_found_by_lookup(svc, serve
     assert len(server.sent()) == 1
 
 
-async def test_lost_order_is_given_up_after_the_grace_period_not_resent(svc, server, monkeypatch):
+async def test_lost_order_is_sent_once_more_after_the_lookups_then_given_up(svc, server, monkeypatch):
     buy = plan(svc, "000011", entry_type="limit", trigger=10_000, stop=9_000)
     server.timeout = "lost"
     await svc.broker_tick(at(monkeypatch, svc, 9, 1))
     await svc.broker_tick(at(monkeypatch, svc, 9, 2))
     assert intent(svc, buy)[1]["order_state"] == "unknown"  # 아직 기다린다
+    server.timeout = "lost"  # 다시 보낸 주문도 사라진다
+    await svc.broker_tick(at(monkeypatch, svc, 9, 4))
+    assert len(server.sent()) == 2 and intent(svc, buy)[1]["resends"] == 1
+    assert any("한 번 다시 보냅니다" in s for s in ledger(svc, "broker"))
+    await svc.broker_tick(at(monkeypatch, svc, 9, 7))
+    status, body = intent(svc, buy)
+    assert (status, body["order_state"]) == ("skipped", "done") and "더 보내지 않습니다" in body["note"]
+    assert len(server.sent()) == 2
+
+
+async def test_a_kiwoom_glitch_is_looked_up_then_the_order_goes_out_once_more(svc, server, monkeypatch):
+    buy = plan(svc, "000016", entry_type="limit", trigger=10_000, stop=9_000)
+    server.reject = "[2000](-994:fail to sendReceive:WINGSJ)"  # 12/11 모의투자에서 받은 응답
+    await svc.broker_tick(at(monkeypatch, svc, 9, 1))
+    status, body = intent(svc, buy)
+    assert (status, body["order_state"]) == ("approved", "unknown")
     await svc.broker_tick(at(monkeypatch, svc, 9, 4))
     status, body = intent(svc, buy)
-    assert (status, body["order_state"]) == ("skipped", "done") and "다시 보내지 않습니다" in body["note"]
-    assert len(server.sent()) == 1
+    assert (body["order_state"], body["order_no"], body["resends"]) == ("live", server.number_for("000016"), 1)
+    assert len(server.sent()) == 2
+
+
+async def test_a_lost_order_is_not_resent_after_the_deadline(svc, server, monkeypatch):
+    buy = plan(svc, "000017", entry_type="limit", trigger=10_000, stop=9_000)
+    with svc.sf() as s, s.begin():
+        repo.update_intent_body(s, s.get(IntentRow, buy), order_state="unknown", sent_at="2026-11-16T15:17:00+09:00", order_price=10_000)
+    await svc.broker_tick(at(monkeypatch, svc, 15, 21))
+    status, body = intent(svc, buy)
+    assert (status, body["order_state"]) == ("skipped", "done") and "기한이 지나" in body["note"]
+    assert server.sent() == []
 
 
 async def test_order_left_in_sending_by_a_crash_is_looked_up_not_resent(svc, server, monkeypatch):

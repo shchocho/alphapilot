@@ -27,6 +27,7 @@ from app.broker.kiwoom.errors import (
     KiwoomError,
     KiwoomNotConfigured,
     KiwoomRateLimited,
+    KiwoomSystemError,
     classify,
 )
 from app.core.clock import now_kst
@@ -37,6 +38,7 @@ KiwoomEnv = Literal["mock", "live"]
 BASE_URL: dict[str, str] = {"mock": "https://mockapi.kiwoom.com", "live": "https://api.kiwoom.com"}
 JSON_HEADERS = {"Content-Type": "application/json;charset=UTF-8"}
 ORDER_API_IDS = frozenset({"kt10000", "kt10001", "kt10002", "kt10003"})
+GLITCH_RETRIES = 2  # 조회 TR이 연결 오류·키움 내부 통신 오류를 만나면 2초·4초 쉬고 다시 묻는 횟수
 # 2026-11-12부터 초당 1회로 제한된 계좌 TR
 SLOW_ACCOUNT_API_IDS = frozenset({
     "kt00001", "kt00002", "kt00003", "kt00004", "kt00005", "kt00007", "kt00008", "kt00009", "kt00013",
@@ -180,10 +182,11 @@ class KiwoomClient:
         next_key: str = "",
         max_rate_retries: int = 3,
     ) -> KiwoomResponse:
-        """TR 한 번 호출. 조회 TR은 유량 초과 시 백오프 후 재시도하고, 주문 TR은 재시도하지 않는다."""
+        """TR 한 번 호출. 조회 TR은 유량 초과·연결 오류·키움 내부 통신 오류 때 쉬었다가 다시 묻고, 주문 TR은 재시도하지 않는다."""
         is_order = api_id in ORDER_API_IDS
         auth_retried = False
         rate_attempt = 0
+        glitch_attempt = 0
         while True:
             token = await self.token()
             await self._limiter.wait(api_id)
@@ -191,7 +194,14 @@ class KiwoomClient:
             if cont:
                 headers["cont-yn"] = "Y"
                 headers["next-key"] = next_key
-            resp = await self._http.post(path, json=body, headers=headers)  # 전송 오류는 그대로 올린다
+            try:
+                resp = await self._http.post(path, json=body, headers=headers)
+            except (httpx.TimeoutException, httpx.TransportError):
+                if is_order or glitch_attempt >= GLITCH_RETRIES:  # 주문은 다시 보내지 않고 올린다(접수됐을 수 있다)
+                    raise
+                glitch_attempt += 1
+                await self._sleep(2.0 * glitch_attempt)
+                continue
             payload = _json(resp)
             code = parsing.return_code(payload)
             message = parsing.return_message(payload)
@@ -214,6 +224,10 @@ class KiwoomClient:
                     raise error
                 rate_attempt += 1
                 await self._sleep(min(8.0, 0.5 * 2**rate_attempt) + random.uniform(0, 0.25))
+                continue
+            if isinstance(error, KiwoomSystemError) and not is_order and glitch_attempt < GLITCH_RETRIES:
+                glitch_attempt += 1
+                await self._sleep(2.0 * glitch_attempt)
                 continue
             retryable_auth = resp.status_code == 401 or (effective in AUTH_RETRY_CODES)
             if isinstance(error, KiwoomAuthError) and retryable_auth and not auth_retried and not is_order:

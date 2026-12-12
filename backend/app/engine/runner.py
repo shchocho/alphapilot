@@ -16,9 +16,9 @@
 - 미체결은 승인 기한(15:20)에 취소한다. 정지로 취소된 계획의 미체결은 다음 틱에 취소한다.
 - 체결은 틱마다 체결 조회(ka10076)로 받는다. 주문번호별 누적 수량·금액과 이미 적은 몫을 비교해 새 몫만
   sim.book_buy·book_sell로 적는다(가상 계좌와 같은 장부 함수).
-- 주문은 다시 보내지 않는다(SPEC §3.4). 보내기 전에 'sending'을 먼저 적는다. 응답이 애매하거나(시간 초과·유량 초과)
-  보내는 중에 서버가 꺼졌으면 다음 틱에 미체결·체결 조회로 같은 종목·방향의 주문을 찾고, UNKNOWN_GRACE가 지나도
-  없으면 접수되지 않은 것으로 적는다.
+- 주문은 그 자리에서 다시 보내지 않는다(SPEC §3.4). 보내기 전에 'sending'을 먼저 적는다. 응답이 애매하거나
+  (시간 초과·유량 초과·키움 내부 통신 오류) 보내는 중에 서버가 꺼졌으면 다음 틱부터 미체결·체결 조회로 같은 종목·방향의
+  주문을 찾는다. UNKNOWN_GRACE가 지나도 없으면 접수되지 않은 것으로 보고, 기한 전이면 한 번만 다시 보낸다(MAX_RESENDS).
 - 수수료·세금은 가상 계좌와 같은 비용 모델로 계산한다. 증권사 금액과 몇 원씩 다를 수 있어 장 마감 뒤 reconcile로 대조한다.
 """
 
@@ -48,6 +48,7 @@ from app.store.db import IntentRow
 DEADLINE = time(15, 20)  # 승인 기한. 미체결을 취소하고 내지 못한 계획을 끝낸다
 BREAKOUT_BUFFER = 0.01  # 돌파 매수 지정가: 현재가보다 이만큼 높게(곧바로 체결되면서 값의 상한은 둔다)
 UNKNOWN_GRACE = timedelta(minutes=2)  # 접수 여부를 모르는 주문을 '접수 안 됨'으로 볼 때까지 기다리는 시간
+MAX_RESENDS = 1  # 조회로 접수되지 않았음을 확인한 주문을 다시 보내는 횟수(일시 오류 한 번에 하루를 놓치지 않게)
 CASH_TOLERANCE = 1_000  # 대사: 장부 현금이 주문가능금액보다 이만큼 넘게 많으면 문제로 본다(수수료 끝수 차이)
 LINKED_KEY = "broker_account_linked:{env}"
 LINK_KEY_FP = "broker_link_key:{env}"  # 장부를 연 때의 앱키 지문(키 자체는 두지 않는다)
@@ -259,7 +260,7 @@ class BrokerRunner:
     # ── 애매한 주문·취소 ────────────────────────────────────────────────────
 
     async def _resolve_unknown(self, st: EngineSettings, now: datetime) -> None:
-        """접수 여부를 모르는 주문을 미체결·체결 조회에서 찾는다. 다시 보내지는 않는다."""
+        """접수 여부를 모르는 주문을 미체결·체결 조회에서 찾는다. 기한까지 없으면 한 번만 다시 보내도록 되돌린다."""
         svc, env = self.svc, st.env
         with svc.sf() as s:
             intents = [repo.row_to_intent(r) for r in repo.intents_for(s, env, trade_date=now.date())]
@@ -281,8 +282,13 @@ class BrokerRunner:
                     repo.update_intent_body(s, row, order_state="live", order_no=match)
                     events.append(_event(it, "broker", f"응답을 못 받은 주문을 조회로 찾았습니다 · 주문번호 {match}"))
                 elif it.sent_at is None or now - datetime.fromisoformat(it.sent_at) >= UNKNOWN_GRACE:
+                    if it.resends < MAX_RESENDS and now.time() < DEADLINE and row.status == "approved":
+                        repo.update_intent_body(s, row, order_state=None, resends=it.resends + 1)  # _send가 이번 틱에 값을 다시 매겨 낸다
+                        events.append(_event(it, "broker", "미체결·체결 조회에 주문이 없어 접수되지 않은 것으로 보고 한 번 다시 보냅니다"))
+                        continue
                     row.status = "skipped"
-                    note = "주문 접수를 확인하지 못했습니다. 같은 주문을 다시 보내지 않습니다"
+                    note = "주문 접수를 확인하지 못했습니다. 다시 보낸 주문도 확인되지 않아 더 보내지 않습니다" if it.resends else \
+                        "주문 접수를 확인하지 못했습니다. 기한이 지나 다시 보내지 않습니다"
                     repo.update_intent_body(s, row, order_state="done", note=note)
                     events.append(_event(it, "error", note))
         for event in events:
@@ -434,7 +440,7 @@ class BrokerRunner:
                     event = _event(row, "broker", f"주문 접수 · {label} · 주문번호 {res.order_id}")
                 elif res.ambiguous:
                     repo.update_intent_body(s, row, order_state="unknown")
-                    event = _event(row, "error", f"주문 응답이 애매합니다({res.message}). 다시 보내지 않고 조회로 접수 여부를 확인합니다")
+                    event = _event(row, "error", f"주문 응답이 애매합니다({res.message}). 바로 다시 보내지 않고 조회로 접수 여부를 확인합니다")
                 else:
                     row.status = "skipped"
                     repo.update_intent_body(s, row, order_state="done", note=f"주문 거부: {res.message}")
