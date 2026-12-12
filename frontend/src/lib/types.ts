@@ -10,11 +10,52 @@ export interface AuthState {
   csrf: string | null;
   elevated: boolean;
   setup_token_required: boolean;
+  /** 로그인한 사람. 공개 데모에는 없다. */
+  user?: { username: string; role: Role } | null;
 }
+
+/** admin: 전부 · viewer: 보기 전용(자기 계정만 바꾼다). */
+export type Role = "admin" | "viewer";
 
 export interface Account {
   username: string;
+  role?: Role;
   recovery_codes_left: number;
+}
+
+export interface AdminUser {
+  id: number;
+  username: string;
+  role: Role;
+  active: boolean;
+  /** active 사용 중 · invited 초대 대기 · expired 초대 만료 · disabled 정지 */
+  state: "active" | "invited" | "expired" | "disabled";
+  note: string;
+  created_at: string;
+  last_login_at: string | null;
+  last_seen: string | null;
+  sessions: number;
+  invite_expires: string | null;
+}
+
+export interface AuditEntry {
+  ts: string;
+  actor: string;
+  action: string;
+  detail: Record<string, unknown>;
+  ip: string;
+}
+
+export interface AdminUsersView {
+  users: AdminUser[];
+  audit: AuditEntry[];
+}
+
+export interface InviteResult {
+  id: number;
+  username: string;
+  invite_code: string;
+  invite_expires: string;
 }
 
 /** 증권사 키가 어디서 왔는지. 키 값은 화면으로 내려오지 않는다. */

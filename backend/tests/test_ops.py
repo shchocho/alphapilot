@@ -82,6 +82,27 @@ def test_v1_users_get_the_admin_login_id_and_empty_recovery_codes(tmp_path):
         assert "broker_keys" in inspect(conn).get_table_names()
 
 
+def test_v3_admin_and_sessions_become_the_first_admin_member(tmp_path):
+    path = tmp_path / "ap.db"
+    with sqlite3.connect(path) as conn:  # v3 모양의 users·sessions 표
+        conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username VARCHAR(32) NOT NULL DEFAULT 'admin', password_hash TEXT,"
+                     " totp_secret_enc TEXT, totp_confirmed BOOLEAN, totp_last_counter BIGINT, totp_pending_enc TEXT,"
+                     " recovery_codes TEXT NOT NULL DEFAULT '[]', created_at VARCHAR(32))")
+        conn.execute("INSERT INTO users (id, username, password_hash, totp_secret_enc, totp_confirmed, totp_last_counter, created_at)"
+                     " VALUES (1, 'hank', 'h', 's', 1, 0, 'x')")
+        conn.execute("CREATE TABLE sessions (token_hash VARCHAR(64) PRIMARY KEY, csrf VARCHAR(64), created_at VARCHAR(32), last_seen VARCHAR(32),"
+                     " expires_at VARCHAR(32), elevated_until VARCHAR(32), ip VARCHAR(64), user_agent VARCHAR(256))")
+        conn.execute("INSERT INTO sessions VALUES ('t', 'c', 'x', 'x', 'x', NULL, '', '')")
+        conn.execute("PRAGMA user_version = 3")
+    engine = make_engine(path)
+    with engine.connect() as conn:
+        assert schema_version(conn) == LATEST
+        row = conn.execute(text("SELECT username, role, active, note, invite_hash FROM users")).one()
+        assert tuple(row) == ("hank", "admin", 1, "", None)
+        assert conn.execute(text("SELECT user_id FROM sessions")).scalar_one() == 1
+        assert "ux_users_username" in {ix["name"] for ix in inspect(conn).get_indexes("users")}
+
+
 def _v1_metadata() -> MetaData:
     meta = MetaData()
     Table("notes", meta, Column("id", Integer, primary_key=True), Column("body", String))
@@ -176,9 +197,9 @@ def test_expired_sessions_and_old_login_attempts_are_pruned(tmp_path):
     iso = lambda moment: moment.isoformat(timespec="seconds")  # noqa: E731
     with factory() as s, s.begin():
         s.add_all([
-            SessionRow(token_hash="live", csrf="c", created_at=iso(NOW), last_seen=iso(NOW), expires_at=iso(NOW + timedelta(days=3))),
-            SessionRow(token_hash="expired", csrf="c", created_at=iso(NOW), last_seen=iso(NOW), expires_at=iso(NOW - timedelta(seconds=1))),
-            SessionRow(token_hash="idle", csrf="c", created_at=iso(NOW), last_seen=iso(NOW - timedelta(hours=13)),
+            SessionRow(token_hash="live", user_id=1, csrf="c", created_at=iso(NOW), last_seen=iso(NOW), expires_at=iso(NOW + timedelta(days=3))),
+            SessionRow(token_hash="expired", user_id=1, csrf="c", created_at=iso(NOW), last_seen=iso(NOW), expires_at=iso(NOW - timedelta(seconds=1))),
+            SessionRow(token_hash="idle", user_id=1, csrf="c", created_at=iso(NOW), last_seen=iso(NOW - timedelta(hours=13)),
                        expires_at=iso(NOW + timedelta(days=3))),
             LoginAttemptRow(ts=iso(NOW - timedelta(days=31)), ip="x", ok=False),
             LoginAttemptRow(ts=iso(NOW - timedelta(days=1)), ip="x", ok=False),

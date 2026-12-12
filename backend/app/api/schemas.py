@@ -100,3 +100,25 @@ class BacktestBody(BaseModel):
     initial_cash: int = Field(30_000_000, ge=1_000_000, le=100_000_000_000)
     techniques: list[str] = Field(default_factory=lambda: list(DEFAULT_ENTRY_KEYS))
     max_candidates: int = Field(8, ge=1, le=30)
+
+
+class InviteBody(BaseModel):
+    code: str = Field(min_length=12, max_length=20)  # 초대 코드(XXXX-XXXX-XXXX)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class InviteConfirmBody(BaseModel):
+    code: str = Field(min_length=12, max_length=20)
+    totp: str = Field(min_length=6, max_length=8)
+
+
+class UserCreateBody(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    role: Literal["admin", "viewer"] = "viewer"
+    note: str = Field("", max_length=60)
+
+
+class UserUpdateBody(BaseModel):
+    role: Literal["admin", "viewer"] | None = None
+    active: bool | None = None
+    note: str | None = Field(None, max_length=60)

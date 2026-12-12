@@ -2,7 +2,7 @@
 
 import * as RD from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { Bot, ChevronDown, Ellipsis, FlaskConical, Gavel, LayoutDashboard, LogOut, Monitor, Moon, Pause, Play, Settings, Square, Sun, Telescope, TriangleAlert, Wallet, type LucideIcon } from "lucide-react";
+import { Bot, ChevronDown, Ellipsis, FlaskConical, Gavel, LayoutDashboard, LogOut, Monitor, Moon, Pause, Play, Settings, Square, Sun, Telescope, TriangleAlert, Users, Wallet, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { toast } from "sonner";
@@ -32,6 +32,15 @@ const NAV: NavItem[] = [
   { to: "/settings", label: "설정", short: "설정", icon: Settings },
 ];
 const TABS = ["/", "/discover", "/auto", "/portfolio"];
+const ADMIN_NAV: NavItem = { to: "/admin", label: "회원 관리", short: "회원", icon: Users };
+
+/** 관리자에게만 회원 관리를 설정 바로 위에 보인다. */
+function useNav(): NavItem[] {
+  const { user } = useAuth();
+  return user?.role === "admin" ? [...NAV.slice(0, -1), ADMIN_NAV, NAV[NAV.length - 1]] : NAV;
+}
+
+const ROLE_LABEL = { admin: "관리자", viewer: "보기 전용" } as const;
 
 const PHASE_LABEL: Record<Status["session"]["phase"], string> = {
   closed: "휴장",
@@ -68,7 +77,8 @@ export function Shell({ children }: { children: ReactNode }) {
 // 돌 검정 200px 레일. 지금 있는 곳은 흰 알약(흰 돌 색)으로 표시한다. 레일 위에서는 포커스 링도 밝은 색으로 바꾼다.
 
 function Rail({ status }: { status: Status | undefined }) {
-  const { logout } = useAuth();
+  const { logout, user } = useAuth();
+  const nav = useNav();
   return (
     <aside className="fixed inset-y-0 left-0 z-(--z-sticky) hidden w-50 flex-col bg-rail text-on-rail [--focus:var(--stone-white)] lg:flex">
       <div className="flex h-12 items-center gap-2 px-5">
@@ -80,7 +90,7 @@ function Rail({ status }: { status: Status | undefined }) {
         <p className="text-h6 font-semibold text-stone-white">AlphaPilot</p>
       </div>
       <nav aria-label="주 메뉴" className="flex-1 space-y-1 p-3">
-        {NAV.map((item) => (
+        {nav.map((item) => (
           <NavLink
             key={item.to}
             to={item.to}
@@ -122,6 +132,11 @@ function Rail({ status }: { status: Status | undefined }) {
           </p>
         )}
         <ThemeSwitch onRail />
+        {user && (
+          <p className="truncate px-3 text-caption text-on-rail">
+            <span className="font-semibold text-stone-white">{user.username}</span> · {ROLE_LABEL[user.role]}
+          </p>
+        )}
         <button type="button" onClick={() => void logout()} className="flex h-10 w-full items-center gap-3 rounded-md px-3 text-body-sm font-medium text-on-rail transition-colors duration-(--duration-fast) hover:bg-on-rail/15 hover:text-stone-white">
           <LogOut aria-hidden className="size-5" />
           로그아웃
@@ -174,6 +189,7 @@ const MODE_TONE: Record<Status["env"], Tone> = { sim: "neutral", mock: "outline"
 const STATE_STONE: Record<Status["state"], "black" | "white"> = { running: "black", paused: "white", stopped: "white" };
 
 function StatusBar({ status }: { status: Status | undefined }) {
+  const { readOnly } = useAuth();
   if (!status) {
     return (
       <div className="sticky top-0 z-(--z-sticky) flex h-12 items-center border-b border-divider bg-canvas px-4">
@@ -246,7 +262,13 @@ function StatusBar({ status }: { status: Status | undefined }) {
         </Link>
       )}
 
-      <EngineControl status={status} />
+      {readOnly ? (
+        <span title="주문 승인·엔진·설정은 관리자만 바꿀 수 있습니다">
+          <Badge tone="outline">보기 전용</Badge>
+        </span>
+      ) : (
+        <EngineControl status={status} />
+      )}
     </div>
   );
 }
@@ -415,6 +437,7 @@ function LiquidateDialog({ open, onOpenChange, onConfirm, returnFocus }: { open:
 // ── 전체 안내 ───────────────────────────────────────────────────────────
 
 function GlobalNotices({ status }: { status: Status }) {
+  const { readOnly } = useAuth();
   const [busy, setBusy] = useState(false);
   const run = async (path: string, done: string) => {
     setBusy(true);
@@ -442,9 +465,11 @@ function GlobalNotices({ status }: { status: Status }) {
         key="resume"
         tone="warning"
         action={
-          <Button size="sm" busy={busy} onClick={() => void run("/api/engine/confirm-resume", "확인했습니다. 설정한 자동화 단계로 돌아갑니다")}>
-            확인하고 자동 주문 재개
-          </Button>
+          !readOnly && (
+            <Button size="sm" busy={busy} onClick={() => void run("/api/engine/confirm-resume", "확인했습니다. 설정한 자동화 단계로 돌아갑니다")}>
+              확인하고 자동 주문 재개
+            </Button>
+          )
         }
       >
         서버가 다시 시작됐습니다. 확인하기 전까지 모든 주문 계획은 자동으로 나가지 않고 승인을 기다립니다.
@@ -457,9 +482,11 @@ function GlobalNotices({ status }: { status: Status }) {
         key="data"
         tone="warning"
         action={
-          <Button size="sm" busy={busy || Boolean(status.busy)} onClick={() => void run("/api/engine/refresh-data", "일봉을 갱신했습니다")}>
-            일봉 받아오기
-          </Button>
+          !readOnly && (
+            <Button size="sm" busy={busy || Boolean(status.busy)} onClick={() => void run("/api/engine/refresh-data", "일봉을 갱신했습니다")}>
+              일봉 받아오기
+            </Button>
+          )
         }
       >
         일봉 데이터가 아직 없습니다. 받아오면 종목 발굴과 시뮬레이션을 시작할 수 있습니다.
@@ -483,8 +510,9 @@ function TabBar({ pending }: { pending: number }) {
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const { logout } = useAuth();
-  const tabs = NAV.filter((n) => TABS.includes(n.to));
-  const more = NAV.filter((n) => !TABS.includes(n.to));
+  const nav = useNav();
+  const tabs = nav.filter((n) => TABS.includes(n.to));
+  const more = nav.filter((n) => !TABS.includes(n.to));
   const moreActive = more.some((n) => location.pathname.startsWith(n.to));
   // 하단 탭은 화면 가장자리에 붙어 있어 링을 안쪽으로 그린다(바깥에 그리면 화면 밖으로 4px 나가 잘린다)
   const tab = "relative flex min-h-14 flex-1 flex-col items-center justify-center gap-1 text-caption transition-colors duration-(--duration-fast) focus-visible:-outline-offset-2";

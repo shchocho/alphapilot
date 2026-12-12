@@ -9,7 +9,7 @@ import type {
   EngineSettings,
   Account,
   BrokerKeySources,
-  AuthState, BacktestResult, BacktestRun, Committee, Dashboard, DecisionDetail, IntentCard, Portfolio, Screener, SettingsView,
+  AdminUsersView, AuthState, BacktestResult, BacktestRun, Committee, Dashboard, DecisionDetail, IntentCard, Portfolio, Screener, SettingsView,
   Status, StockDetail,
 } from "./types";
 
@@ -79,6 +79,8 @@ export const useAccount = () => useQuery({ queryKey: ["account"], queryFn: () =>
 
 export const useBrokerKeys = () => useQuery({ queryKey: ["broker-keys"], queryFn: () => api.get<BrokerKeySources>("/api/settings/broker/keys") });
 
+export const useAdminUsers = (enabled: boolean) =>
+  useQuery({ queryKey: ["admin-users"], queryFn: () => api.get<AdminUsersView>("/api/admin/users"), enabled });
 export const useSessions = () => useQuery({ queryKey: ["sessions"], queryFn: () => api.get<SessionsView>("/api/auth/sessions") });
 
 /** 계좌·장부에 영향을 주는 동작 뒤에 관련 화면을 모두 새로 읽는다. */

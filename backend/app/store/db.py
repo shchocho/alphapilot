@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from sqlalchemy import BigInteger, Boolean, Float, Integer, String, Text, create_engine, event
+from sqlalchemy import BigInteger, Boolean, Float, Index, Integer, String, Text, create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -175,6 +175,15 @@ class UserRow(Base):
     totp_pending_enc: Mapped[str | None] = mapped_column(Text, nullable=True)  # 인증 앱을 다시 연결하는 중인 새 비밀값
     recovery_codes: Mapped[str] = mapped_column(Text, default="[]")  # JSON: 쓰지 않은 복구 코드의 SHA-256
     created_at: Mapped[str] = mapped_column(String(32))
+    # v4: 여러 명. 관리자(admin)가 보기 전용(viewer) 인원을 초대한다. 초대받은 사람은 초대 코드로 비밀번호·인증 앱을 직접 정한다.
+    role: Mapped[str] = mapped_column(String(16), default="viewer")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    note: Mapped[str] = mapped_column(String(60), default="")
+    invite_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 초대 코드의 SHA-256(코드 자체는 두지 않는다)
+    invite_expires: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_login_at: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+    __table_args__ = (Index("ux_users_username", "username", unique=True),)
 
 
 class BrokerKeyRow(Base):
@@ -190,6 +199,7 @@ class BrokerKeyRow(Base):
 class SessionRow(Base):
     __tablename__ = "sessions"
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer)  # v4. 그 전 세션은 모두 첫 관리자(id 1)의 것이다(migrate.py)
     csrf: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[str] = mapped_column(String(32))
     last_seen: Mapped[str] = mapped_column(String(32))
@@ -213,7 +223,7 @@ class AuditRow(Base):
     __tablename__ = "audit"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     ts: Mapped[str] = mapped_column(String(32))
-    actor: Mapped[str] = mapped_column(String(16))
+    actor: Mapped[str] = mapped_column(String(32))  # 아이디(최대 32자)
     action: Mapped[str] = mapped_column(String(48))
     detail: Mapped[str] = mapped_column(Text, default="{}")
     ip: Mapped[str] = mapped_column(String(64), default="")

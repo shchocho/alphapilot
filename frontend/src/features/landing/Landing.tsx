@@ -546,7 +546,7 @@ function Enter({ children }: { children: ReactNode }) {
       <div className={cx(SECTION, "grid items-start gap-x-6 gap-y-10 lg:grid-cols-12")}>
         <div className="lg:col-span-6">
           <h2 id="enter-title" className="text-h1 font-bold text-ink">
-            {DEMO ? "저장해 둔 예시로 둘러봅니다" : "한 사람이 쓰는 서버입니다"}
+            {DEMO ? "저장해 둔 예시로 둘러봅니다" : "초대받은 사람만 들어오는 서버입니다"}
           </h2>
           {DEMO ? (
             <ul className="mt-6 max-w-reading space-y-3 text-body text-ink-secondary">
@@ -556,7 +556,8 @@ function Enter({ children }: { children: ReactNode }) {
           ) : (
             <ul className="mt-6 max-w-reading space-y-3 text-body text-ink-secondary">
               <li>아이디, 비밀번호, 인증 앱의 6자리 코드가 모두 있어야 들어옵니다.</li>
-              <li>지금은 지난 일봉으로 가상 계좌를 굴리는 시뮬레이션만 주문합니다. 키움 모의투자·실전 주문 실행은 아직 없습니다.</li>
+              <li>처음이면 관리자에게 받은 초대 코드로 직접 등록합니다. 보기 전용 계정은 화면만 보고 주문·설정은 바꾸지 못합니다.</li>
+              <li>주문은 시뮬레이션과 키움 모의투자까지 연결돼 있습니다. 실전 주문은 아직 닫혀 있습니다.</li>
             </ul>
           )}
         </div>

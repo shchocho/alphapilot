@@ -6,10 +6,13 @@ import { LoginForm, SetupFlow } from "@/app/authForms";
 import { Button, ErrorState, SkeletonRows } from "@/components/ui";
 import { api, DEMO, errorMessage, setCsrf, setUnauthenticatedHandler } from "@/lib/api";
 import { queryClient, useAuthState } from "@/lib/queries";
+import type { AuthState } from "@/lib/types";
 import { endSession } from "@/lib/session";
 import { Landing } from "@/features/landing/Landing";
 
-const AuthContext = createContext<{ logout: () => Promise<void> }>({ logout: async () => {} });
+type AuthUser = NonNullable<AuthState["user"]>;
+// user가 없으면(공개 데모) 화면을 예전처럼 다 보여 준다. 서버가 쓰기를 막으므로 화면 쪽 숨김은 안내일 뿐이다.
+const AuthContext = createContext<{ logout: () => Promise<void>; user: AuthUser | null; readOnly: boolean }>({ logout: async () => {}, user: null, readOnly: false });
 export const useAuth = () => useContext(AuthContext);
 
 export function AuthGate({ children }: { children: ReactNode }) {
@@ -44,7 +47,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
       </AuthFrame>
     );
   }
-  if (auth.data.authenticated) return <AuthContext.Provider value={{ logout }}>{children}</AuthContext.Provider>;
+  if (auth.data.authenticated) {
+    const user = auth.data.user ?? null;
+    return <AuthContext.Provider value={{ logout, user, readOnly: user?.role === "viewer" }}>{children}</AuthContext.Provider>;
+  }
   // 공개 데모(GitHub Pages)에는 비밀번호·인증 코드 입력칸을 두지 않는다. 공개 페이지의 로그인 양식은 피싱 오판의 가장 큰 원인이다.
   // 데모 빌드에서는 authForms 자체가 빈 부품(authForms.demo.tsx)으로 바뀌어 묶음에도 들어가지 않는다.
   if (DEMO) {

@@ -9,8 +9,23 @@ import { notifyError, useSessions } from "@/lib/queries";
 import { useElevated } from "@/lib/stepup";
 import type { SettingsView } from "@/lib/types";
 
-const AUDIT: Record<string, string> = {
+export const AUDIT: Record<string, string> = {
   login: "로그인",
+  invite_accepted: "초대받아 등록",
+  invite_password_set: "초대 코드로 비밀번호 정함",
+  invite_failed: "초대 등록 실패",
+  totp_reset_started: "인증 앱 다시 연결 시작",
+  engine_advance: "시뮬레이션 날짜 진행",
+  data_refresh: "일봉 받아오기",
+  sleeves_run: "운용 심의 직접 실행",
+  user_created: "인원 초대",
+  user_updated: "인원 정보 변경",
+  user_invite_reissued: "새 초대 코드",
+  user_sessions_revoked: "접속 끊기",
+  user_deleted: "인원 삭제",
+  sleeves_plan: "운용 계획 저장",
+  sleeves_restore: "운용 계획 되돌림",
+  sleeves_liquidate: "바구니 전량 매도",
   login_failed: "로그인 실패",
   login_recovery: "복구 코드로 로그인",
   password_changed: "비밀번호 변경",

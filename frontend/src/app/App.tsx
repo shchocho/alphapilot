@@ -18,6 +18,7 @@ const AutoPage = lazy(() => import("@/features/auto/AutoPage"));
 const PortfolioPage = lazy(() => import("@/features/portfolio/PortfolioPage"));
 const BacktestPage = lazy(() => import("@/features/backtest/BacktestPage"));
 const SettingsPage = lazy(() => import("@/features/settings/SettingsPage"));
+const AdminPage = lazy(() => import("@/features/admin/AdminPage"));
 
 function Toasts() {
   useThemeVersion();
@@ -50,6 +51,7 @@ export function App() {
                   <Route path="/portfolio" element={<PortfolioPage />} />
                   <Route path="/backtest" element={<BacktestPage />} />
                   <Route path="/settings" element={<SettingsPage />} />
+                  <Route path="/admin" element={<AdminPage />} />
                   <Route path="*" element={<Empty title="없는 화면입니다">주소를 다시 확인하거나 왼쪽 메뉴에서 화면을 고르세요.</Empty>} />
                 </Routes>
               </Suspense>

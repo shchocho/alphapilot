@@ -29,6 +29,7 @@ export function LoginForm({ onDone }: { onDone: () => void }) {
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [recovery, setRecovery] = useState(false);
+  const [invite, setInvite] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -50,6 +51,20 @@ export function LoginForm({ onDone }: { onDone: () => void }) {
       setBusy(false);
     }
   };
+
+  if (invite) {
+    return (
+      <InviteFlow
+        onCancel={() => setInvite(false)}
+        onDone={(name) => {
+          setInvite(false);
+          setUsername(name);
+          setPassword("");
+          setCode("");
+        }}
+      />
+    );
+  }
 
   return (
     <AuthFrame title="로그인" lead="아이디, 비밀번호, 인증 앱의 6자리 코드를 함께 입력합니다.">
@@ -82,6 +97,102 @@ export function LoginForm({ onDone }: { onDone: () => void }) {
           }}
         >
           {recovery ? "인증 앱 코드로 로그인" : "인증 앱을 잃어버렸나요? 복구 코드로 로그인"}
+        </Button>
+        <Button variant="ghost" size="sm" className="w-full" onClick={() => setInvite(true)}>
+          초대 코드를 받았나요? 처음 등록하기
+        </Button>
+      </form>
+    </AuthFrame>
+  );
+}
+
+/** 관리자에게 받은 초대 코드로 처음 등록: 비밀번호 → 인증 앱 → 복구 코드. 아이디는 관리자가 정해 둔 것을 쓴다. */
+function InviteFlow({ onDone, onCancel }: { onDone: (username: string) => void; onCancel: () => void }) {
+  const [invite, setInvite] = useState("");
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [started, setStarted] = useState<{ username: string; secret: string; otpauth_uri: string } | null>(null);
+  const [code, setCode] = useState("");
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const mismatch = again.length > 0 && password !== again;
+  const cleanInvite = invite.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+  const begin = async (event: FormEvent) => {
+    event.preventDefault();
+    if (mismatch) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setStarted(await api.post<{ username: string; secret: string; otpauth_uri: string }>("/api/auth/invite", { code: cleanInvite, password }));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirm = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      setCodes((await api.post<{ recovery_codes: string[] }>("/api/auth/invite/confirm", { code: cleanInvite, totp: code })).recovery_codes);
+    } catch (e) {
+      setError(errorMessage(e));
+      setCode("");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (codes && started) {
+    return (
+      <AuthFrame title="복구 코드 저장" lead={`${started.username} 등록을 마쳤습니다. 인증 앱을 잃어버렸을 때 이 코드로 로그인합니다. 지금 한 번만 보여 줍니다.`}>
+        <RecoveryCodes codes={codes} />
+        <Button variant="primary" className="mt-4 w-full" onClick={() => onDone(started.username)}>
+          저장했습니다. 로그인하러 가기
+        </Button>
+      </AuthFrame>
+    );
+  }
+
+  if (started) {
+    return (
+      <AuthFrame title="인증 앱 연결" lead={`아이디는 ${started.username}입니다. Google Authenticator 같은 인증 앱으로 QR을 찍고, 앱에 뜬 6자리 코드를 입력하세요.`}>
+        <form onSubmit={confirm} className="space-y-4">
+          <TotpQr secret={started.secret} uri={started.otpauth_uri} />
+          <Field label="인증 코드">{(p) => <CodeInput {...p} value={code} onCode={setCode} autoFocus required />}</Field>
+          {error && <ErrorState message={error} />}
+          <Button type="submit" variant="primary" busy={busy} disabled={code.length !== 6} className="w-full">
+            등록 마치기
+          </Button>
+        </form>
+      </AuthFrame>
+    );
+  }
+
+  return (
+    <AuthFrame title="초대 코드로 처음 등록" lead="관리자에게 받은 초대 코드를 넣고 비밀번호를 정합니다. 다음 단계에서 인증 앱을 연결합니다.">
+      <form onSubmit={begin} className="space-y-4">
+        <Field label="초대 코드" hint="12자리(예: ABCD-EFGH-JKLM). 72시간 안에 한 번만 쓸 수 있습니다">
+          {(p) => (
+            <TextInput {...p} value={invite} onChange={(e) => setInvite(e.target.value.slice(0, 20))} autoComplete="off" autoCapitalize="characters" spellCheck={false} className="num tracking-wider uppercase" autoFocus required />
+          )}
+        </Field>
+        <Field label="비밀번호" hint="12자 이상">
+          {(p) => <TextInput {...p} type="password" autoComplete="new-password" minLength={12} value={password} onChange={(e) => setPassword(e.target.value)} required />}
+        </Field>
+        <Field label="비밀번호 확인" error={mismatch ? "두 비밀번호가 다릅니다" : null}>
+          {(p) => <TextInput {...p} type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} required />}
+        </Field>
+        {error && <ErrorState message={error} />}
+        <Button type="submit" variant="primary" busy={busy} disabled={cleanInvite.length !== 12 || password.length < 12 || password !== again} className="w-full">
+          다음: 인증 앱 연결
+        </Button>
+        <Button variant="ghost" size="sm" className="w-full" onClick={onCancel}>
+          로그인으로 돌아가기
         </Button>
       </form>
     </AuthFrame>

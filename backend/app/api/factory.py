@@ -34,6 +34,8 @@ from app.api.schemas import (
     ConfirmBody,
     DecideBody,
     EnvBody,
+    InviteBody,
+    InviteConfirmBody,
     LoginBody,
     PasswordBody,
     PlanBody,
@@ -43,6 +45,8 @@ from app.api.schemas import (
     SetupBody,
     SimResetBody,
     SleeveRunBody,
+    UserCreateBody,
+    UserUpdateBody,
 )
 from app.api.security import (
     CSRF_HEADER,
@@ -75,6 +79,10 @@ from app.techniques.registry import ENTRY_KEYS
 
 log = logging.getLogger("alphapilot")
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+# 보기 전용(viewer)이 보낼 수 있는 쓰기 요청: 자기 계정 관리만. 나머지(주문 승인·엔진·설정·키·바구니·백테스트 실행)는 관리자만.
+VIEWER_WRITE_PATHS = frozenset({
+    "/api/auth/stepup", "/api/auth/logout-all", "/api/auth/password", "/api/auth/recovery-codes", "/api/auth/totp/reset", "/api/auth/totp/confirm",
+})
 
 
 # 화면 파일의 콘텐츠 형식. 운영체제 설정(mimetypes)에 기대지 않는다: 윈도우는 .js를 text/plain으로 알려주기도 해서
@@ -106,6 +114,10 @@ def require_session(request: Request) -> SessionInfo:
         sent = request.headers.get(CSRF_HEADER, "")
         if not sent or not hmac.compare_digest(sent.encode(), session.csrf.encode()):
             raise AuthError(403, "csrf", "요청을 확인할 수 없습니다. 페이지를 새로 고친 뒤 다시 시도하세요")
+    path = request.url.path
+    if not session.is_admin and (path.startswith("/api/admin/") or (request.method not in SAFE_METHODS and path not in VIEWER_WRITE_PATHS)):
+        raise AuthError(403, "read_only", "보기 전용 계정이라 바꿀 수 없습니다. 관리자에게 요청하세요")
+    request.state.actor = session.username
     return session
 
 
@@ -115,8 +127,19 @@ def require_elevated(session: Annotated[SessionInfo, Depends(require_session)]) 
     return session
 
 
+def require_admin(session: Annotated[SessionInfo, Depends(require_session)]) -> SessionInfo:
+    if not session.is_admin:  # require_session이 이미 막지만, 관리자 라우터는 한 번 더 확인한다
+        raise AuthError(403, "read_only", "관리자만 할 수 있습니다")
+    return session
+
+
+def require_admin_elevated(session: Annotated[SessionInfo, Depends(require_admin)]) -> SessionInfo:
+    return require_elevated(session)
+
+
 Authed = Annotated[SessionInfo, Depends(require_session)]
 Elevated = Annotated[SessionInfo, Depends(require_elevated)]
+AdminElevated = Annotated[SessionInfo, Depends(require_admin_elevated)]
 
 
 def create_app(
@@ -206,6 +229,9 @@ def create_app(
         log.exception("처리하지 못한 오류 [%s]", ref)
         return _error(500, "internal", f"서버 오류가 발생했습니다(문의 코드 {ref})")
 
+    def audit(request: Request, action: str, detail: dict[str, Any] | None = None) -> None:
+        auth.audit(action, detail, client_ip(request), actor=getattr(request.state, "actor", "admin"))
+
     # ── 공개 엔드포인트 ─────────────────────────────────────────────────────
 
     public = APIRouter(prefix="/api")
@@ -234,6 +260,7 @@ def create_app(
             "setup": auth.setup_state(), "authenticated": session is not None,
             "csrf": session.csrf if session else None, "elevated": bool(session and session.elevated),
             "setup_token_required": bool(config.setup_token.get_secret_value()) or config.is_prod,
+            "user": {"username": session.username, "role": session.role} if session else None,
         }
 
     @public.post("/auth/setup")
@@ -243,6 +270,14 @@ def create_app(
     @public.post("/auth/setup/confirm")
     def auth_setup_confirm(body: CodeBody, request: Request) -> dict[str, Any]:
         return {"ok": True, "recovery_codes": auth.confirm_setup(body.code, client_ip(request))}
+
+    @public.post("/auth/invite")
+    def auth_invite(body: InviteBody, request: Request) -> dict[str, str]:
+        return auth.accept_invite(body.code, body.password, client_ip(request))
+
+    @public.post("/auth/invite/confirm")
+    def auth_invite_confirm(body: InviteConfirmBody, request: Request) -> dict[str, Any]:
+        return {"ok": True, **auth.confirm_invite(body.code, body.totp, client_ip(request))}
 
     @public.post("/auth/login")
     def auth_login(body: LoginBody, request: Request, response: Response) -> dict[str, Any]:
@@ -265,34 +300,66 @@ def create_app(
         return {"ok": True, "elevated_until": auth.step_up(session, body.code, client_ip(request))}
 
     @api.post("/auth/logout-all")
-    def auth_logout_all(_: Elevated, response: Response) -> dict[str, int]:
+    def auth_logout_all(session: Elevated, request: Request, response: Response) -> dict[str, int]:
         response.delete_cookie(SESSION_COOKIE, path="/")
-        return {"closed": auth.logout_all()}
+        closed = auth.logout_all(session)
+        audit(request, "logout_all", {"closed": closed})
+        return {"closed": closed}
 
     @api.get("/auth/account")
-    def auth_account() -> dict[str, Any]:
-        return auth.account()
+    def auth_account(session: Authed) -> dict[str, Any]:
+        return auth.account(session)
 
     @api.post("/auth/password")
     def auth_password(body: PasswordBody, session: Elevated, request: Request) -> dict[str, int]:
         return {"closed": auth.change_password(session, body.current, body.new, client_ip(request))}
 
     @api.post("/auth/recovery-codes")
-    def auth_recovery_codes(_: Elevated, request: Request) -> dict[str, list[str]]:
-        return {"recovery_codes": auth.new_recovery_codes(client_ip(request))}
+    def auth_recovery_codes(session: Elevated, request: Request) -> dict[str, list[str]]:
+        return {"recovery_codes": auth.new_recovery_codes(session, client_ip(request))}
 
     @api.post("/auth/totp/reset")
-    def auth_totp_reset(_: Elevated) -> dict[str, str]:
-        return auth.begin_totp_reset()
+    def auth_totp_reset(session: Elevated, request: Request) -> dict[str, str]:
+        audit(request, "totp_reset_started")
+        return auth.begin_totp_reset(session)
 
     @api.post("/auth/totp/confirm")
-    def auth_totp_confirm(body: CodeBody, _: Elevated, request: Request) -> dict[str, bool]:
-        auth.confirm_totp_reset(body.code, client_ip(request))
+    def auth_totp_confirm(body: CodeBody, session: Elevated, request: Request) -> dict[str, bool]:
+        auth.confirm_totp_reset(session, body.code, client_ip(request))
         return {"ok": True}
 
     @api.get("/auth/sessions")
-    def auth_sessions() -> dict[str, Any]:
-        return {"sessions": auth.sessions(), "audit": auth.audit_rows(60)}
+    def auth_sessions(session: Authed) -> dict[str, Any]:
+        # 관리자는 전체 관리 기록, 보기 전용은 자기 기록만 본다
+        return {"sessions": auth.sessions(session), "audit": auth.audit_rows(60, None if session.is_admin else session.username)}
+
+    # ── 회원 관리(관리자) ───────────────────────────────────────────────────
+    # 목록·접속 끊기는 관리자면 되고, 사람을 만들거나 권한·사용 여부를 바꾸거나 지우는 일은 인증 코드 재입력(step-up)이 필요하다.
+
+    @api.get("/admin/users")
+    def admin_users(_: Annotated[SessionInfo, Depends(require_admin)]) -> dict[str, Any]:
+        return {"users": auth.users(), "audit": auth.audit_rows(40)}
+
+    @api.post("/admin/users")
+    def admin_user_create(body: UserCreateBody, session: AdminElevated, request: Request) -> dict[str, Any]:
+        return auth.create_user(session, body.username, body.role, body.note, client_ip(request))
+
+    @api.put("/admin/users/{user_id}")
+    def admin_user_update(user_id: int, body: UserUpdateBody, session: AdminElevated, request: Request) -> dict[str, Any]:
+        return auth.update_user(session, user_id, client_ip(request), role=body.role, active=body.active, note=body.note)
+
+    @api.post("/admin/users/{user_id}/invite")
+    def admin_user_invite(user_id: int, session: AdminElevated, request: Request) -> dict[str, Any]:
+        return auth.reissue_invite(session, user_id, client_ip(request))
+
+    @api.post("/admin/users/{user_id}/logout")
+    def admin_user_logout(user_id: int, session: Annotated[SessionInfo, Depends(require_admin)], request: Request) -> dict[str, int]:
+        return {"closed": auth.revoke_sessions(session, user_id, client_ip(request))}
+
+    @api.delete("/admin/users/{user_id}")
+    def admin_user_delete(user_id: int, session: AdminElevated, request: Request) -> dict[str, bool]:
+        auth.delete_user(session, user_id, client_ip(request))
+        return {"ok": True}
 
     @api.get("/status")
     def status() -> dict[str, Any]:
@@ -359,7 +426,7 @@ def create_app(
     @api.post("/intents/{intent_id}/decide")
     def intent_decide(intent_id: Annotated[str, Path_(RECORD_ID)], body: DecideBody, request: Request) -> dict[str, Any]:
         data = svc.decide_intent(intent_id, body.approve, body.note)
-        auth.audit("intent_approved" if body.approve else "intent_rejected", {"intent": intent_id}, client_ip(request))
+        audit(request, "intent_approved" if body.approve else "intent_rejected", {"intent": intent_id})
         return data
 
     @api.get("/portfolio")
@@ -373,19 +440,19 @@ def create_app(
         if svc.settings().state == "stopped" and not session.elevated:
             raise AuthError(403, "stepup_required", "정지한 엔진을 다시 켜려면 인증 코드를 다시 입력해야 합니다")
         st = svc.start()
-        auth.audit("engine_start", ip=client_ip(request))
+        audit(request, "engine_start")
         return {"state": st.state}
 
     @api.post("/engine/pause")
     def engine_pause(request: Request) -> dict[str, Any]:
         st = svc.pause()
-        auth.audit("engine_pause", ip=client_ip(request))
+        audit(request, "engine_pause")
         return {"state": st.state}
 
     @api.post("/engine/stop")
     def engine_stop(request: Request) -> dict[str, Any]:
         result = svc.stop()
-        auth.audit("engine_stop", result, client_ip(request))
+        audit(request, "engine_stop", result)
         return result
 
     @api.post("/engine/liquidate")
@@ -393,21 +460,23 @@ def create_app(
         if body.confirm.strip() != "전량 매도":
             raise EngineError("확인 문구 '전량 매도'를 입력해야 합니다")
         result = svc.liquidate()
-        auth.audit("engine_liquidate", result, client_ip(request))
+        audit(request, "engine_liquidate", result)
         return result
 
     @api.post("/engine/confirm-resume")
     def engine_confirm_resume(request: Request) -> dict[str, Any]:
         st = svc.confirm_resume()
-        auth.audit("engine_confirm_resume", ip=client_ip(request))
+        audit(request, "engine_confirm_resume")
         return {"resume_check_required": st.resume_check_required}
 
     @api.post("/engine/advance")
-    async def engine_advance(body: AdvanceBody) -> dict[str, Any]:
+    async def engine_advance(body: AdvanceBody, request: Request) -> dict[str, Any]:
+        audit(request, "engine_advance", {"days": body.days, "auto_approve": body.auto_approve})
         return {"days": await svc.advance(body.days, auto_approve=body.auto_approve)}
 
     @api.post("/engine/refresh-data")
-    async def engine_refresh() -> dict[str, Any]:
+    async def engine_refresh(request: Request) -> dict[str, Any]:
+        audit(request, "data_refresh")
         report = await svc.refresh_data()
         return {"updated": len(report.updated), "unchanged": len(report.unchanged), "failed": report.failed, "refetched": len(report.refetched)}
 
@@ -423,7 +492,7 @@ def create_app(
         if raising and not session.elevated:
             raise AuthError(403, "stepup_required", "자동화 단계를 올리려면 인증 코드를 다시 입력해야 합니다")
         updated = svc.update_settings(patch)
-        auth.audit("settings_engine", {"keys": sorted(patch)}, client_ip(request))
+        audit(request, "settings_engine", {"keys": sorted(patch)})
         return updated.model_dump()
 
     @api.put("/settings/limits")
@@ -433,7 +502,7 @@ def create_app(
         if loosened and not session.elevated:
             return _error(403, "stepup_required", "한도를 느슨하게 바꾸려면 인증 코드를 다시 입력해야 합니다", loosened=loosened)  # type: ignore[return-value]
         updated, _ = svc.update_limits(patch)
-        auth.audit("settings_limits", {"keys": sorted(patch), "loosened": loosened}, client_ip(request))
+        audit(request, "settings_limits", {"keys": sorted(patch), "loosened": loosened})
         return {"limits": updated.model_dump(), "loosened": loosened}
 
     @api.post("/settings/env")
@@ -441,7 +510,7 @@ def create_app(
         if body.env != "sim" and not session.elevated:
             raise AuthError(403, "stepup_required", "모의투자·실전으로 바꾸려면 인증 코드를 다시 입력해야 합니다")
         st = svc.switch_env(body.env, body.confirm)
-        auth.audit("env_switch", {"env": st.env}, client_ip(request))
+        audit(request, "env_switch", {"env": st.env})
         return {"env": st.env}
 
     @api.get("/settings/broker/keys")
@@ -452,13 +521,13 @@ def create_app(
 
     @api.put("/settings/broker/keys")
     def broker_keys_save(body: BrokerKeysBody, _: Elevated, request: Request) -> dict[str, bool]:
-        auth.save_broker_keys(body.env, body.app_key.strip(), body.secret_key.strip(), client_ip(request))
+        auth.save_broker_keys(body.env, body.app_key.strip(), body.secret_key.strip(), client_ip(request), actor=request.state.actor)
         apply_broker_keys()
         return {"ok": True}
 
     @api.delete("/settings/broker/keys/{env}")
     def broker_keys_delete(env: Literal["mock", "live"], _: Elevated, request: Request) -> dict[str, bool]:
-        auth.delete_broker_keys(env, client_ip(request))
+        auth.delete_broker_keys(env, client_ip(request), actor=request.state.actor)
         apply_broker_keys()
         return {"ok": True}
 
@@ -474,11 +543,11 @@ def create_app(
         try:
             token = await broker.client.token()
             account = await broker.account()
-            auth.audit("broker_test_ok", {"env": body.env}, client_ip(request))
+            audit(request, "broker_test_ok", {"env": body.env})
             return {"ok": True, "token_expires_at": token.expires_at.isoformat(timespec="seconds"), "cash": account.cash,
                     "total_equity": account.total_equity, "positions": len(account.positions)}
         except KiwoomError as exc:
-            auth.audit("broker_test_failed", {"env": body.env, "code": exc.code}, client_ip(request))
+            audit(request, "broker_test_failed", {"env": body.env, "code": exc.code})
             return {"ok": False, "code": exc.code, "message": str(exc), "hint": exc.hint}
         except Exception as exc:  # noqa: BLE001 - 네트워크 오류 등
             log.warning("키움 연결 확인 실패(%s): %s", body.env, type(exc).__name__)  # 메시지에 키가 섞일 수 있어 종류만 남긴다
@@ -492,7 +561,7 @@ def create_app(
         if svc.settings().env != "sim":
             raise EngineError("시뮬레이션 환경에서만 초기화할 수 있습니다")
         result = svc.sim_reset(body.start, body.initial_cash)
-        auth.audit("sim_reset", result, client_ip(request))
+        audit(request, "sim_reset", result)
         return result
 
     # 내 종목 운용(바구니). docs/sleeves.md
@@ -503,7 +572,7 @@ def create_app(
     @api.put("/sleeves/plan")
     def sleeves_save(body: PlanBody, request: Request) -> dict[str, Any]:
         result = sleeves.save(body.config, body.note)
-        auth.audit("sleeves_plan", {"rev": result["rev"]}, client_ip(request))
+        audit(request, "sleeves_plan", {"rev": result["rev"]})
         return {**result, "overview": sleeves.overview()}
 
     @api.get("/sleeves/revisions")
@@ -513,11 +582,11 @@ def create_app(
     @api.post("/sleeves/revisions/{rev}/restore")
     def sleeves_restore(rev: int, body: RestoreBody, request: Request) -> dict[str, Any]:
         result = sleeves.restore(rev, body.note)
-        auth.audit("sleeves_restore", {"from": rev, "rev": result["rev"]}, client_ip(request))
+        audit(request, "sleeves_restore", {"from": rev, "rev": result["rev"]})
         return {**result, "overview": sleeves.overview()}
 
-    @api.get("/sleeves/lookup")
-    async def sleeves_lookup(code: Annotated[str, Query(pattern=CODE_PATTERN)]) -> dict[str, Any]:
+    @api.get("/sleeves/lookup")  # GET이지만 일봉을 받아 저장한다: 관리자만
+    async def sleeves_lookup(code: Annotated[str, Query(pattern=CODE_PATTERN)], _: Annotated[SessionInfo, Depends(require_admin)]) -> dict[str, Any]:
         return await asyncio.to_thread(sleeves.lookup, code)
 
     @api.get("/sleeves/estimate")
@@ -525,7 +594,8 @@ def create_app(
         return sleeves.estimate(force=force)
 
     @api.post("/sleeves/run")
-    async def sleeves_run(body: SleeveRunBody) -> dict[str, Any]:
+    async def sleeves_run(body: SleeveRunBody, request: Request) -> dict[str, Any]:
+        audit(request, "sleeves_run", {"force": body.force, "sleeves": body.sleeve_ids})
         return await sleeves.run(trigger="manual", force=body.force, sleeve_ids=body.sleeve_ids)
 
     @api.post("/sleeves/preview")
@@ -548,7 +618,7 @@ def create_app(
     @api.post("/sleeves/{sleeve_id}/liquidate")
     def sleeves_liquidate(sleeve_id: Annotated[str, Path_(SLEEVE_ID_PATTERN)], request: Request) -> dict[str, Any]:
         result = sleeves.liquidate(sleeve_id)
-        auth.audit("sleeves_liquidate", {"sleeve_id": sleeve_id}, client_ip(request))
+        audit(request, "sleeves_liquidate", {"sleeve_id": sleeve_id})
         return result
 
     # 백테스트

@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from app.api.factory import create_app
-from app.api.security import SESSION_COOKIE
+from app.api.security import SESSION_COOKIE, AuthError
 from app.config import Settings
 from app.data.sample import SampleProvider
 from app.data.universe import load_universe
@@ -33,6 +33,7 @@ class Session:
         self.secret = ""
         self.csrf = ""
         self._step = 0
+        self.username = USERNAME
 
     def code(self) -> str:
         # 서버는 앞뒤 한 창(30초)을 허용하고, 한 번 받은 창과 그 앞 창은 다시 받지 않는다.
@@ -59,7 +60,7 @@ class Session:
         self.recovery_codes = r.json()["recovery_codes"]
 
     def login(self, code: str | None = None, password: str = PASSWORD):
-        r = self.client.post("/api/auth/login", json={"username": USERNAME, "password": password, "code": code or self.code()})
+        r = self.client.post("/api/auth/login", json={"username": self.username, "password": password, "code": code or self.code()})
         assert r.status_code == 200, r.text
         self.csrf = r.json()["csrf"]
         return r.json()
@@ -120,7 +121,8 @@ def test_health_is_public_but_everything_else_needs_login(ctx):
 
 def test_setup_then_login_sets_a_hardened_session_cookie(ctx):
     client, _, _ = ctx
-    assert client.get("/api/auth/state").json() == {"setup": "none", "authenticated": False, "csrf": None, "elevated": False, "setup_token_required": False}
+    assert client.get("/api/auth/state").json() == {"setup": "none", "authenticated": False, "csrf": None, "elevated": False, "setup_token_required": False,
+                                                    "user": None}
     session = Session(client)
     session.setup()
     assert client.get("/api/auth/state").json()["setup"] == "done"
@@ -205,7 +207,7 @@ def test_login_needs_the_right_id_but_ignores_its_case(user, ctx):
     assert wrong.status_code == 401 and wrong.json()["error"]["code"] == "bad_credentials"
     r = client.post("/api/auth/login", json={"username": " HANK ", "password": PASSWORD, "code": user.code()})
     assert r.status_code == 200
-    assert client.get("/api/auth/account").json() == {"username": "hank", "recovery_codes_left": 10}
+    assert client.get("/api/auth/account").json() == {"username": "hank", "role": "admin", "recovery_codes_left": 10}
 
 
 def test_setup_rejects_a_bad_login_id(ctx):
@@ -656,3 +658,133 @@ def test_sleeve_plan_round_trip(ctx, user, monkeypatch):
     revs = client.get("/api/sleeves/revisions").json()["revisions"]
     assert [r["rev"] for r in revs] == [1]
     assert user.post("/api/sleeves/revisions/1/restore", {}).status_code == 409  # 지금 쓰는 판(EngineError)
+
+
+# ── 여러 명: 초대·권한·정지 ─────────────────────────────────────────────────────
+
+MEMBER_PASSWORD = "tester long password 42"
+
+
+def invite(admin: Session, username: str = "tester", role: str = "viewer") -> str:
+    admin.reset_codes()  # 한 시간 창에 코드는 셋뿐이라 도우미마다 새로 센다
+    admin.stepup()
+    r = admin.post("/api/admin/users", {"username": username, "role": role, "note": "1차 테스트"})
+    assert r.status_code == 200, r.text
+    assert re.fullmatch(r"[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}", r.json()["invite_code"])
+    return r.json()["invite_code"]
+
+
+def register(app, code: str, username: str = "tester") -> Session:
+    """초대 코드로 등록하고 로그인한 새 기기(브라우저)."""
+    member = Session(TestClient(app))
+    member.username = username
+    r = member.client.post("/api/auth/invite", json={"code": code.lower(), "password": MEMBER_PASSWORD})  # 대소문자·하이픈은 상관없다
+    assert r.status_code == 200, r.text
+    assert r.json()["username"] == username
+    member.secret = r.json()["secret"]
+    r = member.client.post("/api/auth/invite/confirm", json={"code": code, "totp": member.code()})
+    assert r.status_code == 200, r.text
+    assert len(r.json()["recovery_codes"]) == 10
+    member.login(password=MEMBER_PASSWORD)
+    member.reset_codes()
+    return member
+
+
+def test_an_invited_viewer_registers_once_and_can_only_read(user, ctx):
+    client, _, _ = ctx
+    code = invite(user)
+    member = register(client.app, code)
+    state = member.client.get("/api/auth/state").json()
+    assert state["user"] == {"username": "tester", "role": "viewer"} and state["authenticated"]
+    assert member.client.get("/api/status").status_code == 200
+    assert member.client.get("/api/settings").status_code == 200
+    for method, url in (("post", "/api/engine/pause"), ("put", "/api/settings/limits"), ("post", "/api/backtests"), ("post", "/api/sleeves/run")):
+        r = getattr(member, method)(url, {}) if method == "put" else member.post(url, {})
+        assert r.status_code == 403 and r.json()["error"]["code"] == "read_only", (url, r.text)
+    assert member.client.get("/api/admin/users").json()["error"]["code"] == "read_only"
+    member.stepup()  # 자기 계정 관리는 된다
+    assert member.client.get("/api/auth/account").json()["role"] == "viewer"
+    audit = member.client.get("/api/auth/sessions").json()["audit"]
+    assert audit and {a["actor"] for a in audit} == {"tester"}  # 남의 관리 기록은 안 보인다
+    # 초대 코드는 한 번만
+    again = TestClient(client.app).post("/api/auth/invite", json={"code": code, "password": MEMBER_PASSWORD})
+    assert again.status_code == 401 and again.json()["error"]["code"] == "bad_invite"
+    users = {u["username"]: u for u in user.client.get("/api/admin/users").json()["users"]}
+    assert users["tester"]["state"] == "active" and users["tester"]["sessions"] == 1 and users[USERNAME]["role"] == "admin"
+
+
+def test_member_changes_need_step_up_and_never_touch_yourself(user, ctx):
+    r = user.post("/api/admin/users", {"username": "tester"})
+    assert r.json()["error"]["code"] == "stepup_required"
+    code = invite(user)
+    assert user.post("/api/admin/users", {"username": "tester"}).json()["error"]["code"] == "username_taken"
+    assert user.post("/api/admin/users", {"username": "No Spaces"}).json()["error"]["code"] == "bad_username"
+    me = next(u for u in user.client.get("/api/admin/users").json()["users"] if u["username"] == USERNAME)
+    for r in (user.put(f"/api/admin/users/{me['id']}", {"role": "viewer"}), user.delete(f"/api/admin/users/{me['id']}"),
+              user.post(f"/api/admin/users/{me['id']}/invite")):
+        assert r.status_code == 409 and r.json()["error"]["code"] == "self_change"
+    assert code
+
+
+def test_disabling_a_member_ends_their_session_and_blocks_login(user, ctx):
+    client, _, _ = ctx
+    member = register(client.app, invite(user))
+    tid = next(u["id"] for u in user.client.get("/api/admin/users").json()["users"] if u["username"] == "tester")
+    assert user.put(f"/api/admin/users/{tid}", {"active": False}).json()["changed"] == ["active"]
+    assert member.client.get("/api/status").status_code == 401
+    r = member.client.post("/api/auth/login", json={"username": "tester", "password": MEMBER_PASSWORD, "code": member.code()})
+    assert r.status_code == 401 and r.json()["error"]["code"] == "bad_credentials"
+    assert user.put(f"/api/admin/users/{tid}", {"active": True, "role": "admin", "note": "운영 도움"}).json()["changed"] == ["active", "note", "role"]
+    member.reset_codes()
+    member.login(password=MEMBER_PASSWORD)
+    assert member.client.get("/api/auth/state").json()["user"]["role"] == "admin"
+    actions = [a["action"] for a in user.client.get("/api/admin/users").json()["audit"]]
+    assert "user_updated" in actions and "user_created" in actions
+
+
+def test_a_new_invite_resets_the_login_and_delete_removes_the_member(user, ctx):
+    client, _, _ = ctx
+    member = register(client.app, invite(user))
+    tid = next(u["id"] for u in user.client.get("/api/admin/users").json()["users"] if u["username"] == "tester")
+    user.reset_codes()
+    user.stepup()
+    fresh = user.post(f"/api/admin/users/{tid}/invite").json()["invite_code"]
+    assert member.client.get("/api/status").status_code == 401  # 다시 초대하면 접속이 끊긴다
+    r = member.client.post("/api/auth/login", json={"username": "tester", "password": MEMBER_PASSWORD, "code": member.code()})
+    assert r.status_code == 401
+    state = {u["username"]: u["state"] for u in user.client.get("/api/admin/users").json()["users"]}
+    assert state["tester"] == "invited"
+    register(client.app, fresh)
+    assert user.delete(f"/api/admin/users/{tid}").json() == {"ok": True}
+    assert "tester" not in {u["username"] for u in user.client.get("/api/admin/users").json()["users"]}
+
+
+def test_guessing_invite_codes_is_rate_limited(user, ctx):
+    client, _, _ = ctx
+    invite(user)
+    guest = TestClient(client.app)
+    codes = []
+    for _ in range(5):
+        r = guest.post("/api/auth/invite/confirm", json={"code": "AAAA-BBBB-CCCC", "totp": "123456"})
+        codes.append(r.status_code)
+    assert codes == [401] * 5
+    assert guest.post("/api/auth/invite", json={"code": "AAAA-BBBB-CCCC", "password": MEMBER_PASSWORD}).status_code == 429
+
+
+def test_a_demoted_admin_with_a_stale_session_cannot_change_members(user, ctx):
+    # 관리자 둘이 동시에 서로를 내리는 경우: 요청 앞단(require_session)을 통과한 뒤 권한이 바뀌어도 트랜잭션 안에서 다시 막는다
+    client, _, _ = ctx
+    second = register(client.app, invite(user, "second", role="admin"), "second")
+    auth = client.app.state.auth
+    stale = auth.session(user.client.cookies.get(SESSION_COOKIE))
+    ids = {u["username"]: u["id"] for u in user.client.get("/api/admin/users").json()["users"]}
+    second.stepup()
+    assert second.put(f"/api/admin/users/{ids[USERNAME]}", {"role": "viewer"}).json()["changed"] == ["role"]
+    with pytest.raises(AuthError) as err:
+        auth.update_user(stale, ids["second"], "testclient", role="viewer")
+    assert err.value.code == "admin_only"
+    assert auth.setup_state() == "done"  # 관리자가 남아 처음 등록이 다시 열리지 않는다
+    assert user.client.get("/api/sleeves/lookup", params={"code": "005930"}).status_code == 403  # 일봉을 저장하는 GET도 관리자만
+    assert user.client.post("/api/auth/setup/confirm", json={"code": user.code()}).status_code == 409
+    actions = {a["action"] for a in second.client.get("/api/admin/users").json()["audit"]}
+    assert {"invite_password_set", "invite_accepted"} <= actions

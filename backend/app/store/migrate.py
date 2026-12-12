@@ -46,15 +46,32 @@ def _v3_login_id(conn: Connection) -> None:
             conn.exec_driver_sql(f"ALTER TABLE users ADD COLUMN {column}")
 
 
+def _v4_members(conn: Connection) -> None:
+    # 여러 명: 기존 관리자는 role 'admin'·사용 중으로 올라오고, 기존 세션은 모두 그 관리자(id 1)의 것이 된다.
+    users = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(users)")}
+    for column in ("role VARCHAR(16) NOT NULL DEFAULT 'viewer'", "active BOOLEAN NOT NULL DEFAULT 1", "note VARCHAR(60) NOT NULL DEFAULT ''",
+                   "invite_hash VARCHAR(64)", "invite_expires VARCHAR(32)", "last_login_at VARCHAR(32)"):
+        if column.split()[0] not in users:
+            conn.exec_driver_sql(f"ALTER TABLE users ADD COLUMN {column}")
+    if "role" not in users:  # v3까지는 관리자 한 명뿐이었다. 열 기본값은 권한이 적은 쪽(viewer)으로 둔다
+        conn.exec_driver_sql("UPDATE users SET role = 'admin'")
+    sessions = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sessions)")}
+    if sessions and "user_id" not in sessions:
+        conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
+    conn.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ux_users_username ON users (username)")
+
+
 # v1: 2026-11-17 기준의 표 전체(버전 관리를 넣기 전에 만든 DB는 모두 이 모양이다).
 # v2: 2026-11-21 내 종목 운용(바구니) 표.
 # v3: 2026-11-22 로그인 아이디·복구 코드(브랜치에서는 v2였다. 두 작업을 합치며 번호를 뒤로 옮겼고, 적용 함수는
 #     이미 있는 열을 건너뛰므로 그 브랜치로 만든 DB도 그대로 올라온다).
+# v4: 2026-12-12 여러 명(권한·사용 여부·메모·초대 코드, 세션의 사용자).
 MIGRATIONS: tuple[Migration, ...] = (
     (2, "내 종목 운용(바구니) 표", _v2_sleeves),
     (3, "로그인 아이디·복구 코드·인증 앱 재연결", _v3_login_id),
+    (4, "여러 명: 권한·초대·세션 사용자", _v4_members),
 )
-LATEST = 3
+LATEST = 4
 
 
 class SchemaError(RuntimeError):

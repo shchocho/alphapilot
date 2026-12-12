@@ -8,6 +8,7 @@ import { dayDots, num, pct, won } from "@/lib/format";
 import { CONVICTION, DATA_SOURCE } from "@/lib/labels";
 import { notifyError, refreshAll, useSaveEngine, useBrokerKeys, useSettings, useStatus } from "@/lib/queries";
 import { useElevated } from "@/lib/stepup";
+import { useAuth } from "@/app/AuthGate";
 import type { EngineSettings, RiskLimits, SettingsView } from "@/lib/types";
 import { AccountPanel } from "@/features/settings/AccountPanel";
 import { BrokerKeyForm, BrokerKeyNote } from "@/features/settings/BrokerKeyForm";
@@ -15,6 +16,7 @@ import { SecurityPanel } from "@/features/settings/SecurityPanel";
 
 export default function SettingsPage() {
   const settings = useSettings();
+  const { readOnly } = useAuth();
   if (settings.isPending) return <SkeletonRows rows={8} label="설정을 불러오는 중" />;
   if (settings.isError) return <ErrorState message={errorMessage(settings.error)} onRetry={() => void settings.refetch()} />;
   const view = settings.data;
@@ -22,6 +24,7 @@ export default function SettingsPage() {
     <div>
       <PageHeader title="설정" lead="위험을 키우는 변경(한도 완화, 모의투자·실전 전환)은 인증 코드를 한 번 더 묻습니다." />
       <div className="space-y-4">
+        {readOnly && <Notice tone="neutral">보기 전용 계정입니다. 아래 계정·보안 칸의 내 정보만 바꿀 수 있고, 나머지 설정은 관리자만 바꿉니다.</Notice>}
         <EnvPanel view={view} />
         <div className="grid gap-4 xl:grid-cols-2">
           <AiPanel view={view} />
