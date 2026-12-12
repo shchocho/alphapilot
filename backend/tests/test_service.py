@@ -23,7 +23,7 @@ from app.engine.scheduler import MAINTENANCE_DONE_KEY, SCHEDULER_DONE_KEY, Sched
 from app.engine.service import CAUGHT_UP_KEY, EngineError, EngineService
 from app.engine.settings import EngineSettings
 from app.techniques.registry import REGIME_FREE
-from app.risk.breakers import DRAWDOWN_COOLOFF_DAYS
+from app.risk.breakers import DRAWDOWN_COOLOFF_DAYS, evaluate_breakers
 from app.risk.limits import RiskLimits
 from app.store.db import (
     KV,
@@ -388,6 +388,64 @@ async def test_drawdown_stop_rebases_its_peak_only_after_the_cooloff(svc, prepar
     else:
         assert stored_peak == pytest.approx(peak)
         assert "신규 매수를 중단" in breaker_notes and not buys
+
+
+# ── 입금 ─────────────────────────────────────────────────────────────────────
+
+def test_deposit_adjusted_raises_only_the_days_recorded_before_each_deposit():
+    d1, d2, d3 = date(2026, 11, 2), date(2026, 11, 3), date(2026, 11, 4)
+    points = [(d1, 100.0), (d2, 90.0), (d3, 140.0)]
+    # 11/3 기록 뒤 50 입금, 첫 기록 전 7 입금(이미 모든 기록에 들어 있다)
+    assert repo.deposit_adjusted(points, [("2026-11-03", 50), (None, 7)]) == [(d1, 150.0), (d2, 140.0), (d3, 140.0)]
+
+
+def _losing_day(svc, decision_day: date) -> None:
+    """어제 자산 3,000만, 오늘 현금 2,910만(−3%: 일 손실 한도 −2%를 넘는다)."""
+    cal = svc.market.calendar
+    with svc.sf() as s, s.begin():
+        repo.save_equity(s, "sim", cal[svc.market.cal_index(decision_day) - 1], 30_000_000.0, 30_000_000, 0.0, None)
+        repo.get_account(s, "sim", 30_000_000).cash = 29_100_000
+
+
+async def test_a_deposit_adds_cash_but_cannot_hide_a_daily_loss(svc, prepared):
+    decision_day = prepared[2]
+    _losing_day(svc, decision_day)
+    row = await svc.record_deposit(1_500_000, "12월 적립", actor="admin")
+    with svc.sf() as s:
+        account = repo.get_account(s, "sim", 30_000_000)
+        assert (account.cash, account.initial_cash, account.peak_equity) == (30_600_000, 30_000_000, 31_500_000)
+        history = repo.equity_history(s, "sim")
+    assert row["after_day"] == history[-1][0].isoformat() and history[-1][1] == 31_500_000
+    # 입금을 빼지 않으면 30,600,000 ÷ 30,000,000 = +2%로 보여 일 손실 차단이 풀린다
+    breaker = evaluate_breakers(history, decision_day, 30_600_000, 31_500_000, [], RiskLimits())
+    assert breaker.new_buys_blocked and breaker.daily_pct == pytest.approx(30_600_000 / 31_500_000 - 1)
+    listed = svc.deposits()
+    assert (listed["total"], listed["invested"], listed["items"][0]["note"]) == (1_500_000, 31_500_000, "12월 적립")
+    deposit_rows = [r for r in svc.ledger.rows(env="sim") if r.kind == "deposit"]
+    assert deposit_rows[0].cash_after == 30_600_000 and "1,500,000원" in deposit_rows[0].summary
+
+
+async def test_dashboard_counts_returns_against_the_money_put_in(svc, prepared):
+    await svc.advance(1)
+    await svc.record_deposit(1_000_000)
+    await svc.advance(1)
+    with svc.sf() as s:
+        curve = s.execute(select(EquityRow).where(EquityRow.env == "sim").order_by(EquityRow.d)).scalars().all()
+    view = views.dashboard(svc)["account"]
+    assert view["deposits"] == 1_000_000 and view["initial_cash"] == 31_000_000
+    assert view["day_pnl"] == round(view["equity"] - (curve[-2].equity + 1_000_000))  # 어제 자산에도 입금을 더해 비교한다
+    # 코스피 비교선: 입금은 들어온 날 코스피를 산 것으로 친다
+    kospi = svc.market.indexes["KOSPI"].close
+    t0, t1, t2 = (svc.market.cal_index(date.fromisoformat(c.d)) for c in (curve[0], curve[-2], curve[-1]))
+    assert curve[-1].benchmark == pytest.approx(30_000_000 * kospi[t2] / kospi[t0] + 1_000_000 * kospi[t2] / kospi[t1])
+
+
+async def test_sim_reset_forgets_deposits(svc):
+    await svc.record_deposit(500_000)
+    svc.sim_reset()
+    assert svc.deposits()["items"] == []
+    with svc.sf() as s:
+        assert repo.get_account(s, "sim", 30_000_000).cash == 30_000_000
 
 
 def test_start_requires_data(prepared):

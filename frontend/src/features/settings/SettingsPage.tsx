@@ -12,6 +12,7 @@ import { useAuth } from "@/app/AuthGate";
 import type { EngineSettings, RiskLimits, SettingsView } from "@/lib/types";
 import { AccountPanel } from "@/features/settings/AccountPanel";
 import { BrokerKeyForm, BrokerKeyNote } from "@/features/settings/BrokerKeyForm";
+import { DepositPanel } from "@/features/settings/DepositPanel";
 import { SecurityPanel } from "@/features/settings/SecurityPanel";
 
 export default function SettingsPage() {
@@ -26,6 +27,7 @@ export default function SettingsPage() {
       <div className="space-y-4">
         {readOnly && <Notice tone="neutral">보기 전용 계정입니다. 아래 계정·보안 칸의 내 정보만 바꿀 수 있고, 나머지 설정은 관리자만 바꿉니다.</Notice>}
         <EnvPanel view={view} />
+        <DepositPanel env={view.engine.env} />
         <div className="grid gap-4 xl:grid-cols-2">
           <AiPanel view={view} />
           <div className="space-y-4">

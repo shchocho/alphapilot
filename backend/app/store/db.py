@@ -137,6 +137,19 @@ class AccountRow(Base):
     sim_day: Mapped[str | None] = mapped_column(String(10), nullable=True)  # 시뮬레이션이 마지막으로 처리한 거래일
 
 
+class DepositRow(Base):
+    """계좌에 더 넣은 돈. 장부 현금·고점에 더하고, 손실 한도는 입금을 뺀 손익으로 본다."""
+
+    __tablename__ = "deposits"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    env: Mapped[str] = mapped_column(String(8), index=True)
+    amount: Mapped[int] = mapped_column(BigInteger)
+    after_day: Mapped[str | None] = mapped_column(String(10), nullable=True)  # 이 날 자산 기록 뒤에 들어왔다. None이면 첫 기록 전
+    note: Mapped[str] = mapped_column(String(100), default="")
+    actor: Mapped[str] = mapped_column(String(32), default="")
+    created_at: Mapped[str] = mapped_column(String(32))
+
+
 class EquityRow(Base):
     __tablename__ = "equity"
     env: Mapped[str] = mapped_column(String(8), primary_key=True)

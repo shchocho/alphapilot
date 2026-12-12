@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import now_kst
 from app.core.models import Fill, Intent, Portfolio, Position
 from app.engine.core import DecisionRecord
-from app.store.db import AccountRow, DecisionRow, EquityRow, IntentRow, PositionRow, TradeRow
+from app.store.db import AccountRow, DecisionRow, DepositRow, EquityRow, IntentRow, PositionRow, TradeRow
 
 _INTENT_COLUMNS = {"id", "chain_id", "decision_id", "created_on", "trade_date", "code", "name", "side", "qty", "status"}
 _POSITION_COLUMNS = {"code", "name", "qty", "avg_price"}
@@ -181,8 +181,39 @@ def save_equity(s: Session, env: str, day: date, equity: float, cash: int, expos
 
 
 def equity_history(s: Session, env: str) -> list[tuple[date, float]]:
+    """일별 자산. 손실 비교용이라 그 뒤에 들어온 입금을 더해 둔다(입금이 수익처럼 보이지 않게)."""
     rows = s.execute(select(EquityRow.d, EquityRow.equity).where(EquityRow.env == env).order_by(EquityRow.d)).all()
-    return [(date.fromisoformat(d), float(e)) for d, e in rows]
+    return deposit_adjusted([(date.fromisoformat(d), float(e)) for d, e in rows], deposit_list(s, env))
+
+
+# ── 입금 ───────────────────────────────────────────────────────────────────
+
+def deposit_list(s: Session, env: str) -> list[tuple[str | None, int]]:
+    """(그 뒤에 들어온 자산 기록 날짜, 금액). 날짜가 None이면 첫 자산 기록보다 먼저 들어왔다."""
+    return [(d, int(a)) for d, a in s.execute(select(DepositRow.after_day, DepositRow.amount).where(DepositRow.env == env)).all()]
+
+
+def deposit_adjusted(points: list[tuple[date, float]], deposits: list[tuple[str | None, int]]) -> list[tuple[date, float]]:
+    """각 날의 자산에 그 날 기록 뒤에 들어온 입금을 더한다. 오늘 자산과 나눠 보면 입금을 뺀 손익률이 된다."""
+    return [(d, e + sum(a for after, a in deposits if after is not None and d.isoformat() <= after)) for d, e in points]
+
+
+def add_deposit(s: Session, env: str, amount: int, *, note: str = "", actor: str = "") -> DepositRow:
+    """장부 현금과 고점 자산에 입금액을 더하고 기록한다. 계좌(AccountRow)가 있어야 한다."""
+    account = s.get(AccountRow, env)
+    if account is None:
+        raise ValueError(f"{env} 계좌가 없습니다")
+    last_day = s.execute(select(EquityRow.d).where(EquityRow.env == env).order_by(EquityRow.d.desc()).limit(1)).scalar_one_or_none()
+    account.cash = int(account.cash) + amount
+    account.peak_equity = float(account.peak_equity) + amount
+    row = DepositRow(env=env, amount=amount, after_day=last_day, note=note, actor=actor, created_at=_stamp())
+    s.add(row)
+    s.flush()
+    return row
+
+
+def deposit_to_dict(row: DepositRow) -> dict[str, Any]:
+    return {"id": row.id, "amount": row.amount, "after_day": row.after_day, "note": row.note, "actor": row.actor, "created_at": row.created_at}
 
 
 def recent_exits(s: Session, env: str, limit: int = 10) -> list[tuple[date, str, float]]:
@@ -194,8 +225,8 @@ def recent_exits(s: Session, env: str, limit: int = 10) -> list[tuple[date, str,
 
 
 def reset_env(s: Session, env: str, initial_cash: int) -> None:
-    """한 환경의 계좌·보유·주문 계획·체결·자산 기록을 지운다(시뮬레이션 다시 시작). 원장은 지우지 않는다."""
-    for table in (PositionRow, IntentRow, TradeRow, EquityRow, DecisionRow):
+    """한 환경의 계좌·보유·주문 계획·체결·자산·입금 기록을 지운다(시뮬레이션 다시 시작). 원장은 지우지 않는다."""
+    for table in (PositionRow, IntentRow, TradeRow, EquityRow, DecisionRow, DepositRow):
         s.execute(delete(table).where(table.env == env))
     account = s.get(AccountRow, env)
     if account is not None:

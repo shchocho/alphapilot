@@ -46,6 +46,23 @@ export interface AuditEntry {
   ip: string;
 }
 
+export interface DepositRecord {
+  id: number;
+  amount: number;
+  after_day: string | null;
+  note: string;
+  actor: string;
+  created_at: string;
+}
+
+export interface DepositsView {
+  env: EngineSettings["env"];
+  initial_cash: number;
+  total: number;
+  invested: number;
+  items: DepositRecord[];
+}
+
 export interface AdminUsersView {
   users: AdminUser[];
   audit: AuditEntry[];
@@ -210,6 +227,7 @@ export interface Dashboard {
     invested: number;
     exposure: number;
     initial_cash: number;
+    deposits?: number; // 공개 데모의 저장된 응답에는 없을 수 있다
     total_return: number;
     day_pnl: number;
     day_pct: number;

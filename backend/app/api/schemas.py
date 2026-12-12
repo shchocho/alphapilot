@@ -71,6 +71,11 @@ class SimResetBody(BaseModel):
     initial_cash: int | None = Field(None, ge=1_000_000, le=100_000_000_000)
 
 
+class DepositBody(BaseModel):
+    amount: int = Field(..., ge=10_000, le=1_000_000_000)
+    note: str = Field("", max_length=100)
+
+
 class ConfirmBody(BaseModel):
     confirm: str = Field("", max_length=64)
 

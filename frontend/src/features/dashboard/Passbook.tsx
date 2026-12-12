@@ -19,11 +19,11 @@ const KIND_CLASS: Record<ReturnType<typeof kindTone>, string> = {
   plain: "text-ink-secondary",
 };
 
-/** 매수는 돈이 나가므로 −, 매도는 들어오므로 +. 체결이 아닌 기록의 금액은 부호 없이 적는다. */
+/** 매수는 돈이 나가므로 −, 매도·입금은 들어오므로 +. 그 밖의 기록의 금액은 부호 없이 적는다. */
 function amountText(row: LedgerRow): string {
   if (row.amount === null) return "";
   if (row.kind === "fill_buy") return `−${num(row.amount)}`;
-  if (row.kind === "fill_sell" || row.kind === "protective") return `+${num(row.amount)}`;
+  if (row.kind === "fill_sell" || row.kind === "protective" || row.kind === "deposit") return `+${num(row.amount)}`;
   return num(row.amount);
 }
 

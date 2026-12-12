@@ -33,6 +33,7 @@ from app.api.schemas import (
     CodeBody,
     ConfirmBody,
     DecideBody,
+    DepositBody,
     EnvBody,
     InviteBody,
     InviteConfirmBody,
@@ -562,6 +563,17 @@ def create_app(
             raise EngineError("시뮬레이션 환경에서만 초기화할 수 있습니다")
         result = svc.sim_reset(body.start, body.initial_cash)
         audit(request, "sim_reset", result)
+        return result
+
+    @api.get("/account/deposits")
+    def deposits() -> dict[str, Any]:
+        return svc.deposits()
+
+    @api.post("/account/deposits")
+    async def deposit_add(body: DepositBody, request: Request, _: AdminElevated) -> dict[str, Any]:
+        """계좌에 더 넣은 돈을 장부에 더한다. 운용 금액이 늘어나므로 관리자가 인증 코드를 다시 넣어야 한다."""
+        result = await svc.record_deposit(body.amount, body.note.strip(), actor=request.state.actor)
+        audit(request, "deposit", {"env": svc.settings().env, "amount": body.amount, "id": result["id"]})
         return result
 
     # 내 종목 운용(바구니). docs/sleeves.md

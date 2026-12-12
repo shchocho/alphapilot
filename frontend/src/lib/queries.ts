@@ -9,7 +9,7 @@ import type {
   EngineSettings,
   Account,
   BrokerKeySources,
-  AdminUsersView, AuthState, BacktestResult, BacktestRun, Committee, Dashboard, DecisionDetail, IntentCard, Portfolio, Screener, SettingsView,
+  AdminUsersView, AuthState, BacktestResult, DepositsView, BacktestRun, Committee, Dashboard, DecisionDetail, IntentCard, Portfolio, Screener, SettingsView,
   Status, StockDetail,
 } from "./types";
 
@@ -77,6 +77,7 @@ export interface SessionsView {
 }
 export const useAccount = () => useQuery({ queryKey: ["account"], queryFn: () => api.get<Account>("/api/auth/account") });
 
+export const useDeposits = () => useQuery({ queryKey: ["deposits"], queryFn: () => api.get<DepositsView>("/api/account/deposits") });
 export const useBrokerKeys = () => useQuery({ queryKey: ["broker-keys"], queryFn: () => api.get<BrokerKeySources>("/api/settings/broker/keys") });
 
 export const useAdminUsers = (enabled: boolean) =>
@@ -85,7 +86,7 @@ export const useSessions = () => useQuery({ queryKey: ["sessions"], queryFn: () 
 
 /** 계좌·장부에 영향을 주는 동작 뒤에 관련 화면을 모두 새로 읽는다. */
 export function refreshAll(): void {
-  for (const key of ["status", "dashboard", "pending", "portfolio", "committee", "decision", "stock", "settings", "screener"]) {
+  for (const key of ["status", "dashboard", "pending", "portfolio", "committee", "decision", "stock", "settings", "screener", "deposits"]) {
     void queryClient.invalidateQueries({ queryKey: [key] });
   }
 }

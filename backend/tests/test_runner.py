@@ -413,6 +413,24 @@ async def test_first_tick_links_the_mock_account_capped_by_the_start_cash(svc, s
     assert "주문가능금액 50,000,000원 중 1,000,000원으로 운용합니다" in linked and "앱 밖에서 산 1종목은 건드리지 않습니다" in linked
 
 
+async def test_a_deposit_must_already_be_at_the_broker(svc, server, monkeypatch):
+    server.cash = START_CASH + 100_000  # 15만 원을 넣었다고 적지만 증권사에는 10만 원만 더 있다
+    with pytest.raises(EngineError, match="주문가능금액"):
+        await svc.record_deposit(150_000)
+    assert portfolio(svc).cash == START_CASH and svc.deposits()["items"] == []
+    server.cash = START_CASH + 150_000
+    await svc.record_deposit(150_000, "적립")
+    assert portfolio(svc).cash == START_CASH + 150_000
+    assert ledger(svc, "deposit")[0].startswith("150,000원을 장부 현금에 더했습니다")
+    assert not await (await svc.broker_runner()).reconcile()  # 장부와 증권사가 맞는다
+    # 계좌를 다시 연결하면 주문가능금액으로 장부를 새로 열고, 그 전 입금 기록은 지운다
+    svc.kv.set(LINKED_KEY.format(env="mock"), None)
+    with pytest.raises(EngineError, match="연결되지 않았습니다"):
+        await svc.record_deposit(150_000)
+    await svc.broker_tick(at(monkeypatch, svc, 9, 1))
+    assert svc.deposits()["items"] == []
+
+
 def test_runner_opens_only_for_mock(svc):
     assert svc.runner_available("mock") and not svc.runner_available("live") and not svc.runner_available("sim")
     svc.switch_env("sim")

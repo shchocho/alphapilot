@@ -48,7 +48,7 @@ from app.indicators.features import Market, build_market
 from app.journal.ledger import Ledger
 from app.regime.regime import RegimeState, compute_regime
 from app.risk.limits import RiskLimits
-from app.store.db import AccountRow, AiUsageRow, EquityRow, IntentRow
+from app.store.db import AccountRow, AiUsageRow, DepositRow, EquityRow, IntentRow
 
 if TYPE_CHECKING:
     from app.engine.runner import BrokerRunner
@@ -590,6 +590,45 @@ class EngineService:
         self._set_state("stopped", f"시뮬레이션 초기화: 시작 자금 {st.sim_initial_cash:,}원" + (f", 시작일 {start}" if start else ""))
         return {"start": start.isoformat() if start else None, "initial_cash": st.sim_initial_cash}
 
+    # ── 입금 ───────────────────────────────────────────────────────────────
+
+    def deposits(self) -> dict[str, Any]:
+        st = self.settings()
+        with self.sf() as s, s.begin():
+            account = repo.get_account(s, st.env, st.sim_initial_cash)
+            rows = s.execute(select(DepositRow).where(DepositRow.env == st.env).order_by(DepositRow.id.desc())).scalars().all()
+            items = [repo.deposit_to_dict(r) for r in rows]
+            initial = int(account.initial_cash)
+        total = sum(d["amount"] for d in items)
+        return {"env": st.env, "initial_cash": initial, "total": total, "invested": initial + total, "items": items}
+
+    async def record_deposit(self, amount: int, note: str = "", actor: str = "") -> dict[str, Any]:
+        """계좌에 더 넣은 돈을 장부 현금에 더한다. 키움 환경은 장부 현금이 증권사 주문가능금액을 넘지 않을 때만 받는다."""
+        # 실행기가 이 모듈을 가져다 쓰므로 여기서 불러온다
+        from app.engine.runner import CASH_TOLERANCE, LINKED_KEY
+
+        st = self.settings()
+        env = st.env
+        broker = env != "sim"
+        if broker and not self.kv.get(LINKED_KEY.format(env=env)):
+            raise EngineError(f"{ENV_LABELS[env]} 계좌가 아직 연결되지 않았습니다. 첫 장이 열려 계좌가 연결된 뒤에 기록하세요")
+        # 체결 반영·장 마감 기록과 겹쳐 장부 현금을 덮어쓰지 않게, 그 일을 하는 쪽과 같은 잠금을 잡는다
+        async with self._runner_lock if broker else self._lock:
+            broker_cash = (await (await self.broker_runner()).broker.account()).cash if broker else None
+            with self.sf() as s, s.begin():
+                account = repo.get_account(s, env, st.sim_initial_cash)
+                if broker_cash is not None and account.cash + amount > broker_cash + CASH_TOLERANCE:
+                    raise EngineError(f"장부 현금 {int(account.cash):,}원에 {amount:,}원을 더하면 증권사 주문가능금액 {broker_cash:,}원보다 많아집니다. "
+                                      "입금이 증권사에 들어왔는지 확인하세요. 장중에 걸린 매수 주문이 있으면 장 마감 뒤에 다시 하세요")
+                row = repo.add_deposit(s, env, amount, note=note, actor=actor)
+                result = repo.deposit_to_dict(row)
+                cash_after = int(account.cash)
+        summary = f"{amount:,}원을 장부 현금에 더했습니다" + (f" · {note}" if note else "")  # 적요 이름이 '입금'이다
+        self.log_event(env, Event("deposit", summary, amount=amount, payload={"deposit_id": result["id"], "broker_cash": broker_cash}),
+                       cash_after=cash_after)
+        self.bus.publish("status")
+        return result
+
     def next_sim_day(self) -> tuple[date | None, bool]:
         """(다음에 처리할 거래일, 첫 처리 여부). 처리할 날이 없으면 (None, False)."""
         assert self.market is not None
@@ -733,6 +772,9 @@ class EngineService:
         kospi = market.indexes["KOSPI"]
         base_t = market.cal_index(base_day) or t
         benchmark = base_cash * float(kospi.close[t]) / float(kospi.close[base_t])
+        for after, amount in repo.deposit_list(s, env):  # 입금은 들어온 날 코스피를 산 것으로 친다
+            dep_t = market.cal_index(date.fromisoformat(after)) if after else None
+            benchmark += amount * float(kospi.close[t]) / float(kospi.close[base_t if dep_t is None else dep_t])
         repo.save_equity(s, env, day, equity, portfolio.cash, portfolio.exposure(prices), benchmark)
         account.sim_day = day.isoformat()
         return equity
@@ -891,10 +933,13 @@ class EngineService:
             account = repo.get_account(s, st.env, st.sim_initial_cash)
             pending = s.execute(select(func.count()).select_from(IntentRow).where(IntentRow.env == st.env, IntentRow.status == "pending_approval")).scalar_one()
             last_two = s.execute(select(EquityRow.d, EquityRow.equity).where(EquityRow.env == st.env).order_by(EquityRow.d.desc()).limit(2)).all()
+            deposits = repo.deposit_list(s, st.env)
             sim_day = account.sim_day
             initial_cash = int(account.initial_cash)
+        # 입금은 손익이 아니다: 두 날 모두 그 뒤에 들어온 입금을 더해서 비교한다
+        last_two = repo.deposit_adjusted([(date.fromisoformat(d), float(e)) for d, e in last_two], deposits)
         daily_pct = (last_two[0][1] / last_two[1][1] - 1) if len(last_two) == 2 and last_two[1][1] > 0 else 0.0
-        equity = float(last_two[0][1]) if last_two else float(initial_cash)
+        equity = last_two[0][1] if last_two else float(initial_cash + sum(a for _, a in deposits))
         regime = None
         data_day = None
         if self.market is not None:

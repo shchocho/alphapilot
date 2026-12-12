@@ -79,6 +79,7 @@ function Verdict({ d, status }: { d: Dashboard; status: Status | undefined }) {
               {wonSigned(a.day_pnl)} ({pct(a.day_pct)})
             </Delta>{" "}
             · 평가 금액 <span className="font-semibold text-ink">{won(a.equity)}</span> · 누적 <Delta value={a.total_return}>{pct(a.total_return)}</Delta>
+            {a.deposits ? <> (넣은 돈 {won(a.initial_cash)} 대비)</> : null}
           </p>
           {d.regime && (
             <p className="num mt-1 flex items-center gap-1.5 text-body-sm text-ink-secondary min-[1400px]:hidden">

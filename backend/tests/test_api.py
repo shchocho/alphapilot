@@ -788,3 +788,17 @@ def test_a_demoted_admin_with_a_stale_session_cannot_change_members(user, ctx):
     assert user.client.post("/api/auth/setup/confirm", json={"code": user.code()}).status_code == 409
     actions = {a["action"] for a in second.client.get("/api/admin/users").json()["audit"]}
     assert {"invite_password_set", "invite_accepted"} <= actions
+
+
+# ── 입금 ─────────────────────────────────────────────────────────────────────
+
+def test_recording_a_deposit_needs_an_elevated_admin_and_is_audited(user):
+    body = {"amount": 150_000, "note": "12월 적립"}
+    assert user.post("/api/account/deposits", body).json()["error"]["code"] == "stepup_required"
+    user.stepup()
+    assert user.post("/api/account/deposits", {"amount": 5_000}).status_code == 422  # 1만 원 미만은 받지 않는다
+    r = user.post("/api/account/deposits", body)
+    assert r.status_code == 200 and r.json()["amount"] == 150_000
+    listed = user.client.get("/api/account/deposits").json()
+    assert listed["total"] == 150_000 and listed["items"][0]["note"] == "12월 적립"
+    assert "deposit" in {a["action"] for a in user.client.get("/api/admin/users").json()["audit"]}

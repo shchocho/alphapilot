@@ -131,9 +131,14 @@ def dashboard(svc: EngineService) -> dict[str, Any]:
         next_rows = repo.intents_for(s, st.env, statuses=("approved",))
         plans = [repo.intent_to_dict(r) for r in next_rows if r.trade_date > as_of.isoformat()]
         realized = s.execute(select(func.coalesce(func.sum(TradeRow.pnl), 0)).where(TradeRow.env == st.env, TradeRow.side == "sell")).scalar_one()
-    initial = st.sim_initial_cash if st.env == "sim" else (curve[0].equity if curve else equity)
-    prev_equity = curve[-2].equity if len(curve) >= 2 else initial
-    peak = max([c.equity for c in curve] + [equity])
+        deposits = repo.deposit_list(s, st.env)
+        start_cash = int(repo.get_account(s, st.env, st.sim_initial_cash).initial_cash)
+    deposited = sum(a for _, a in deposits)
+    initial = start_cash + deposited  # 넣은 돈 전체: 수익률은 이것 대비
+    # 어제 자산·고점은 그 뒤에 들어온 입금을 더해 비교한다(입금이 손익으로 보이지 않게)
+    adjusted = [e for _, e in repo.deposit_adjusted([(date.fromisoformat(c.d), c.equity) for c in curve], deposits)]
+    prev_equity = adjusted[-2] if len(adjusted) >= 2 else initial
+    peak = max(adjusted + [equity])
     shared = [p for p in positions if p["technique"] not in registry.OWN_BUDGET]  # 자기 예산 기법은 한도를 따로 센다(관문과 같은 기준)
     heat = sum(p["open_risk"] for p in shared)
     epoch = svc.ledger_epoch(st.env)
@@ -158,7 +163,7 @@ def dashboard(svc: EngineService) -> dict[str, Any]:
         "source_label": ENV_LABELS[st.env],
         "account": {
             "equity": round(equity), "cash": cash, "invested": round(equity - cash), "exposure": (equity - cash) / equity if equity else 0.0,
-            "initial_cash": round(initial), "total_return": equity / initial - 1 if initial else 0.0,
+            "initial_cash": round(initial), "deposits": deposited, "total_return": equity / initial - 1 if initial else 0.0,
             "day_pnl": round(equity - prev_equity), "day_pct": equity / prev_equity - 1 if prev_equity else 0.0,
             "realized_pnl": int(realized), "unrealized_pnl": sum(p["pnl"] for p in positions),
         },

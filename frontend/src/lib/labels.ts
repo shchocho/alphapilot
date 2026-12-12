@@ -99,7 +99,7 @@ export const GATE_RULE: Record<string, string> = {
 export const GATE_TONE: Record<string, Tone> = { pass: "success", reduce: "warning", block: "danger", note: "neutral" };
 
 /** 기보의 돌: 주문·돈이 움직인 기록은 검은 돌(한 일), 걸러지거나 막히거나 사라진 기록은 흰 돌(안 한 일), 나머지는 빈 교차점(기록만). */
-const BLACK_KINDS = new Set(["intent", "approve", "fill_buy", "fill_sell", "protective", "stop_raise", "gate_reduce"]);
+const BLACK_KINDS = new Set(["intent", "approve", "fill_buy", "fill_sell", "protective", "stop_raise", "gate_reduce", "deposit"]);
 const WHITE_KINDS = new Set(["gate_block", "precheck", "reject", "expire", "skip", "screen_out", "breaker"]);
 export function stoneOf(kind: string): "black" | "white" | "point" {
   return BLACK_KINDS.has(kind) ? "black" : WHITE_KINDS.has(kind) ? "white" : "point";
@@ -111,7 +111,7 @@ export function kindTone(kind: string): "plan" | "warn" | "danger" | "strong" | 
   if (kind === "intent" || kind === "approve") return "plan";
   if (kind === "protective" || kind === "gate_reduce" || kind === "stop_raise") return "warn";
   if (kind === "gate_block" || kind === "breaker" || kind === "error") return "danger";
-  if (kind === "fill_buy" || kind === "fill_sell") return "strong";
+  if (kind === "fill_buy" || kind === "fill_sell" || kind === "deposit") return "strong";
   return "plain";
 }
 
