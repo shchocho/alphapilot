@@ -24,7 +24,7 @@ from app.data.kiwoom import KiwoomProvider
 from app.data.sample import SampleProvider
 from app.engine import repo
 from app.engine import service as service_module
-from app.engine.runner import LINKED_KEY, fill_totals
+from app.engine.runner import LINK_KEY_FP, LINKED_KEY, fill_totals, key_fingerprint
 from app.engine.scheduler import Scheduler
 from app.engine.service import EngineError, EngineService
 from app.engine.settings import EngineSettings
@@ -429,6 +429,53 @@ async def test_a_deposit_must_already_be_at_the_broker(svc, server, monkeypatch)
         await svc.record_deposit(150_000)
     await svc.broker_tick(at(monkeypatch, svc, 9, 1))
     assert svc.deposits()["items"] == []
+
+
+def _new_key(svc: EngineService, app_key: str) -> bool:
+    """설정 화면에서 키를 바꿔 저장한 것처럼: 서비스에 알리고 config도 새 키로 바꾼다(factory.apply_broker_keys)."""
+    previous = svc.config.kiwoom_keys("mock")[0]
+    svc.config.kiwoom_mock_app_key = SecretStr(app_key)
+    return svc.note_broker_key("mock", app_key, previous)
+
+
+async def test_keys_for_another_account_reopen_the_ledger_with_its_cash(svc, server, monkeypatch):
+    await svc.broker_tick(at(monkeypatch, svc, 9, 1))  # 지문을 남기기 전에 연 장부: 이 틱이 지금 키를 연결 때의 키로 적는다
+    assert svc.kv.get(LINK_KEY_FP.format(env="mock")) == key_fingerprint("k")
+    assert not _new_key(svc, "k") and not svc.broker_link("mock")["relink_pending"]  # 같은 키를 다시 넣으면 그대로
+    with svc.sf() as s, s.begin():
+        repo.add_deposit(s, "mock", 100_000)
+    assert _new_key(svc, "new-account-key") and svc.broker_link("mock")["relink_pending"]
+    assert "다음 장 시작 때 새 계좌의 주문가능금액으로" in ledger(svc, "broker")[0]
+    server.cash = 600_000  # 새 계좌에는 60만 원이 있다
+    await svc.broker_tick(at(monkeypatch, svc, 9, 2))
+    with svc.sf() as s:
+        account = s.get(AccountRow, "mock")
+        assert (account.cash, account.initial_cash) == (600_000, 600_000)
+    assert svc.deposits()["items"] == [] and not svc.broker_link("mock")["relink_pending"]
+    assert ledger(svc, "broker")[0].startswith("키움 키가 바뀌어 새 계좌로 장부를 다시 열었습니다: 주문가능금액 600,000원")
+    assert svc.kv.get(LINK_KEY_FP.format(env="mock")) == key_fingerprint("new-account-key")
+
+
+async def test_reopening_keeps_a_ledger_that_holds_stocks_and_waits_for_open_orders(svc, server, monkeypatch):
+    plan(svc, "000002", qty=3, order_state="live", order_no="0000900")
+    assert _new_key(svc, "reissued-key")
+    runner = await svc.broker_runner()
+    await runner._link_account(svc.settings())
+    assert svc.broker_link("mock")["relink_pending"] and portfolio(svc).cash == START_CASH  # 걸린 주문이 끝날 때까지 기다린다
+    with svc.sf() as s, s.begin():
+        s.get(IntentRow, "t-000002-buy").status = "expired"
+        repo.update_intent_body(s, s.get(IntentRow, "t-000002-buy"), order_state="done")
+    hold(svc, "000001", qty=5)
+    await runner._link_account(svc.settings())
+    assert "000001" in portfolio(svc).positions and portfolio(svc).cash == START_CASH  # 보유가 있으면 장부를 지우지 않는다
+    assert not svc.broker_link("mock")["relink_pending"]
+    assert "보유 종목 1개가 있어 장부를 그대로 둡니다" in ledger(svc, "broker")[0]
+
+
+def test_going_back_to_the_linked_key_cancels_the_reopen(svc):
+    assert _new_key(svc, "other-key")
+    assert not _new_key(svc, "k") and not svc.broker_link("mock")["relink_pending"]
+    assert "다시 열기를 취소했습니다" in ledger(svc, "broker")[0]
 
 
 def test_runner_opens_only_for_mock(svc):

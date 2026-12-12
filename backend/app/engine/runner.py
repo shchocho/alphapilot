@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import date, datetime, time, timedelta
 
 from app.broker.base import Broker, BrokerFill, OrderRequest, Quote
@@ -49,7 +50,14 @@ BREAKOUT_BUFFER = 0.01  # 돌파 매수 지정가: 현재가보다 이만큼 높
 UNKNOWN_GRACE = timedelta(minutes=2)  # 접수 여부를 모르는 주문을 '접수 안 됨'으로 볼 때까지 기다리는 시간
 CASH_TOLERANCE = 1_000  # 대사: 장부 현금이 주문가능금액보다 이만큼 넘게 많으면 문제로 본다(수수료 끝수 차이)
 LINKED_KEY = "broker_account_linked:{env}"
+LINK_KEY_FP = "broker_link_key:{env}"  # 장부를 연 때의 앱키 지문(키 자체는 두지 않는다)
+RELINK_KEY = "broker_relink:{env}"  # 값이 있으면 다음 틱에 새 계좌 잔고로 장부를 다시 연다(키를 다른 계좌 것으로 바꿨을 때)
 ENTRY_REASON = {"open": "entry_open", "limit": "entry_limit", "trigger": "entry_trigger", "vb": "entry_vb"}
+
+
+def key_fingerprint(app_key: str) -> str:
+    """앱키 지문. 키움 계좌는 앱키에 묶이므로(연구 자료 03 §8) 앱키가 바뀌면 다른 계좌일 수 있다."""
+    return hashlib.sha256(app_key.encode()).hexdigest()[:16]
 
 
 def _no(order_no: str | None) -> str:
@@ -149,18 +157,42 @@ class BrokerRunner:
     # ── 계좌 ───────────────────────────────────────────────────────────────
 
     async def _link_account(self, st: EngineSettings) -> None:
-        """처음 한 번: 증권사 주문가능금액으로 이 환경의 장부를 연다. 시작 자금(설정)보다 많으면 시작 자금만큼만 쓴다."""
-        key = LINKED_KEY.format(env=st.env)
-        if self.svc.kv.get(key):
+        """증권사 주문가능금액으로 이 환경의 장부를 연다. 시작 자금(설정)보다 많으면 시작 자금만큼만 쓴다.
+
+        처음 한 번 열고, 키를 다른 계좌 것으로 바꿔 '다시 열기'가 걸려 있으면 한 번 더 연다.
+        다시 열 때 보유 종목이 있으면 장부를 지우지 않는다(같은 계좌의 키를 재발급했을 수 있다). 걸린 주문이 있으면 끝난 뒤에 연다.
+        """
+        svc, env = self.svc, st.env
+        key, relink_key, fp_key = LINKED_KEY.format(env=env), RELINK_KEY.format(env=env), LINK_KEY_FP.format(env=env)
+        fingerprint = key_fingerprint(svc.config.kiwoom_keys(env)[0])  # type: ignore[arg-type]
+        relink = bool(svc.kv.get(key))
+        if relink and not svc.kv.get(relink_key):
+            if not svc.kv.get(fp_key):  # 지문을 남기기 전에 연 장부: 지금 키를 연결 때의 키로 적어 둔다
+                svc.kv.set(fp_key, fingerprint)
             return
+        if relink:
+            with svc.sf() as s:
+                held = len(repo.load_portfolio(s, env, st.sim_initial_cash).positions)
+                busy = any(repo.row_to_intent(r).order_state in ACTIVE_ORDER_STATES for r in repo.intents_for(s, env))
+            if busy:
+                return
+            if held:
+                svc.kv.set(relink_key, None)
+                svc.kv.set(fp_key, fingerprint)
+                svc.log_event(env, Event("broker", f"키움 키가 바뀌었지만 장부에 보유 종목 {held}개가 있어 장부를 그대로 둡니다. "
+                                                   "다른 계좌의 키라면 장 마감 대사에서 차이가 드러납니다"))
+                return
         snap = await self.broker.account()
         cash = min(snap.cash, st.sim_initial_cash)
-        with self.svc.sf() as s, s.begin():
-            repo.reset_env(s, st.env, cash)
-        self.svc.kv.set(key, clock.now_kst().isoformat(timespec="seconds"))
+        with svc.sf() as s, s.begin():
+            repo.reset_env(s, env, cash)
+        svc.kv.set(key, clock.now_kst().isoformat(timespec="seconds"))
+        svc.kv.set(fp_key, fingerprint)
+        svc.kv.set(relink_key, None)
         outside = f" 앱 밖에서 산 {len(snap.positions)}종목은 건드리지 않습니다." if snap.positions else ""
-        self.svc.log_event(st.env, Event("broker", f"{ENV_LABELS[st.env]} 계좌 연결: 주문가능금액 {snap.cash:,}원 중 {cash:,}원으로 운용합니다"
-                                                   f"(설정의 시작 자금이 상한).{outside}", payload={"broker_cash": snap.cash, "cash": cash}))
+        head = "키움 키가 바뀌어 새 계좌로 장부를 다시 열었습니다" if relink else f"{ENV_LABELS[env]} 계좌 연결"
+        svc.log_event(env, Event("broker", f"{head}: 주문가능금액 {snap.cash:,}원 중 {cash:,}원으로 운용합니다"
+                                           f"(설정의 시작 자금이 상한).{outside}", payload={"broker_cash": snap.cash, "cash": cash, "relink": relink}))
 
     async def reconcile(self) -> list[str]:
         """장부와 증권사 잔고 대조. 증권사 보유가 장부보다 적거나 장부 현금이 주문가능금액보다 많으면 그 내용을 돌려준다.

@@ -802,3 +802,14 @@ def test_recording_a_deposit_needs_an_elevated_admin_and_is_audited(user):
     listed = user.client.get("/api/account/deposits").json()
     assert listed["total"] == 150_000 and listed["items"][0]["note"] == "12월 적립"
     assert "deposit" in {a["action"] for a in user.client.get("/api/admin/users").json()["audit"]}
+
+
+def test_saving_keys_of_another_account_queues_a_ledger_reopen(user, ctx):
+    _, svc, _ = ctx
+    svc.kv.set("broker_account_linked:mock", "2026-12-08T09:00:28+09:00")
+    user.stepup()
+    body = {"env": "mock", "app_key": "NEW-MOCK-APP-KEY-1", "secret_key": "NEW-MOCK-SECRET-1"}
+    assert user.put("/api/settings/broker/keys", body).json() == {"ok": True, "relink": True}
+    mock = user.client.get("/api/settings").json()["broker"]["mock"]
+    assert mock["relink_pending"] is True and mock["linked_at"].startswith("2026-12-08")
+    assert user.put("/api/settings/broker/keys", body).json()["relink"] is True  # 같은 새 키를 다시 넣어도 대기는 그대로

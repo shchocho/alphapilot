@@ -46,6 +46,12 @@ export interface AuditEntry {
   ip: string;
 }
 
+/** 증권사 계좌와 장부의 연결. 공개 데모의 저장된 응답에는 없을 수 있다. */
+export interface BrokerLink {
+  linked_at?: string | null;
+  relink_pending?: boolean; // 키를 다른 계좌 것으로 바꿔, 다음 장 시작 때 새 계좌 잔고로 장부를 다시 연다
+}
+
 export interface DepositRecord {
   id: number;
   amount: number;
@@ -626,8 +632,8 @@ export interface SettingsView {
   };
   ai: { configured: boolean; usage: { day: string; cost_usd: number; calls: number }[] };
   broker: {
-    mock: { configured: boolean; base_url: string; runner_available: boolean };
-    live: { configured: boolean; base_url: string; allowed_by_server: boolean; runner_available: boolean };
+    mock: { configured: boolean; base_url: string; runner_available: boolean } & BrokerLink;
+    live: { configured: boolean; base_url: string; allowed_by_server: boolean; runner_available: boolean } & BrokerLink;
     runner_available: boolean;
   };
   data: { source: string; day: string | null; stocks: number; refreshed_at: string | null };

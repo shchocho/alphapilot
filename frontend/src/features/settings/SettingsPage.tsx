@@ -9,7 +9,7 @@ import { CONVICTION, DATA_SOURCE } from "@/lib/labels";
 import { notifyError, refreshAll, useSaveEngine, useBrokerKeys, useSettings, useStatus } from "@/lib/queries";
 import { useElevated } from "@/lib/stepup";
 import { useAuth } from "@/app/AuthGate";
-import type { EngineSettings, RiskLimits, SettingsView } from "@/lib/types";
+import type { BrokerLink, EngineSettings, RiskLimits, SettingsView } from "@/lib/types";
 import { AccountPanel } from "@/features/settings/AccountPanel";
 import { BrokerKeyForm, BrokerKeyNote } from "@/features/settings/BrokerKeyForm";
 import { DepositPanel } from "@/features/settings/DepositPanel";
@@ -97,7 +97,7 @@ function EnvPanel({ view }: { view: SettingsView }) {
             </Button>
           )}
         </EnvCard>
-        <BrokerCard title="모의투자" env="mock" active={env === "mock"} tone="outline" configured={view.broker.mock.configured} baseUrl={view.broker.mock.base_url} keyPrefix="KIWOOM_MOCK" lines={["키움 모의투자 서버에 가상 주문을 냅니다.", "실제 돈은 움직이지 않습니다."]}>
+        <BrokerCard title="모의투자" env="mock" active={env === "mock"} tone="outline" configured={view.broker.mock.configured} baseUrl={view.broker.mock.base_url} keyPrefix="KIWOOM_MOCK" link={view.broker.mock} lines={["키움 모의투자 서버에 가상 주문을 냅니다.", "실제 돈은 움직이지 않습니다."]}>
           {env !== "mock" && mock.runner_available && (
             <div className="space-y-1 border-t border-divider pt-2">
               <Button size="sm" busy={busy} disabled={!mock.configured} onClick={() => void switchTo("mock")}>
@@ -119,6 +119,7 @@ function EnvPanel({ view }: { view: SettingsView }) {
           configured={view.broker.live.configured}
           baseUrl={view.broker.live.base_url}
           keyPrefix="KIWOOM_LIVE"
+          link={view.broker.live}
           lines={[
             "내 키움 계좌에 실제 주문을 냅니다.",
             view.broker.live.allowed_by_server ? "서버에서 실전 전환을 허용해 둔 상태입니다." : "서버 환경변수 ALLOW_LIVE_TRADING=true가 있어야 전환할 수 있습니다.",
@@ -192,7 +193,7 @@ function EnvCard({ title, active, tone, lines, children }: { title: string; acti
   );
 }
 
-function BrokerCard({ title, env, active, tone, configured, baseUrl, keyPrefix, lines, children }: { title: string; env: "mock" | "live"; active: boolean; tone: Tone; configured: boolean; baseUrl: string; keyPrefix: string; lines: string[]; children?: React.ReactNode }) {
+function BrokerCard({ title, env, active, tone, configured, baseUrl, keyPrefix, lines, link, children }: { title: string; env: "mock" | "live"; active: boolean; tone: Tone; configured: boolean; baseUrl: string; keyPrefix: string; lines: string[]; link: BrokerLink; children?: React.ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<TestResult | null>(null);
   const source = useBrokerKeys().data?.[env] ?? null;
@@ -219,6 +220,13 @@ function BrokerCard({ title, env, active, tone, configured, baseUrl, keyPrefix, 
           <p className="text-label text-ink-muted">
             아래에서 키를 넣거나, 서버 .env에 {keyPrefix}_APP_KEY와 {keyPrefix}_SECRET_KEY를 넣고 서버를 다시 시작하세요.
           </p>
+        )}
+        {link.relink_pending ? (
+          <p role="status" className="text-label text-ink">
+            키가 바뀌었습니다. 다음 장 시작 때 새 계좌의 주문가능금액으로 장부를 다시 엽니다. 장부에 보유 종목이 있으면 장부를 그대로 둡니다.
+          </p>
+        ) : (
+          link.linked_at && <p className="num text-label text-ink-muted">장부 연결: {link.linked_at.slice(0, 10)}</p>
         )}
         <BrokerKeyForm env={env} stored={source === "db"} onSaved={() => setResult(null)} />
         <Button size="sm" busy={busy} disabled={!configured} onClick={() => void test()}>

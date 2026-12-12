@@ -590,6 +590,37 @@ class EngineService:
         self._set_state("stopped", f"시뮬레이션 초기화: 시작 자금 {st.sim_initial_cash:,}원" + (f", 시작일 {start}" if start else ""))
         return {"start": start.isoformat() if start else None, "initial_cash": st.sim_initial_cash}
 
+    # ── 증권사 키 ───────────────────────────────────────────────────────────
+
+    def note_broker_key(self, env: str, app_key: str, previous_app_key: str) -> bool:
+        """증권사 키를 저장한 뒤 부른다. 장부를 연 때와 다른 앱키면 다음 틱에 새 계좌 잔고로 장부를 다시 열도록 걸어 둔다.
+
+        previous_app_key: 저장하기 전에 쓰던 앱키. 지문을 남기기 전에 연결한 장부는 이것을 연결 때의 키로 본다.
+        반환: 다시 열기가 걸려 있는지.
+        """
+        from app.engine.runner import LINK_KEY_FP, LINKED_KEY, RELINK_KEY, key_fingerprint
+
+        if not self.kv.get(LINKED_KEY.format(env=env)):
+            return False  # 아직 연결 전이면 첫 틱이 새 키로 연다
+        linked = self.kv.get(LINK_KEY_FP.format(env=env))
+        if not linked:  # 연결 때의 키를 지금 적어 둔다: 새 키를 한 번 더 저장해도 다시 열기가 풀리지 않게
+            linked = key_fingerprint(previous_app_key)
+            self.kv.set(LINK_KEY_FP.format(env=env), linked)
+        changed = key_fingerprint(app_key) != linked
+        was_pending = bool(self.kv.get(RELINK_KEY.format(env=env)))
+        self.kv.set(RELINK_KEY.format(env=env), clock.now_kst().isoformat(timespec="seconds") if changed else None)
+        if changed and not was_pending:
+            self.log_event(env, Event("broker", "키움 키가 바뀌었습니다. 다음 장 시작 때 새 계좌의 주문가능금액으로 장부를 다시 엽니다"))
+        elif was_pending and not changed:
+            self.log_event(env, Event("broker", "장부를 연 때의 키로 돌아와 장부 다시 열기를 취소했습니다"))
+        return changed
+
+    def broker_link(self, env: str) -> dict[str, Any]:
+        """설정 화면용: 이 환경의 장부를 언제 열었는지, 다시 열기가 걸려 있는지."""
+        from app.engine.runner import LINKED_KEY, RELINK_KEY
+
+        return {"linked_at": self.kv.get(LINKED_KEY.format(env=env)), "relink_pending": bool(self.kv.get(RELINK_KEY.format(env=env)))}
+
     # ── 입금 ───────────────────────────────────────────────────────────────
 
     def deposits(self) -> dict[str, Any]:

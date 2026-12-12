@@ -522,14 +522,19 @@ def create_app(
 
     @api.put("/settings/broker/keys")
     def broker_keys_save(body: BrokerKeysBody, _: Elevated, request: Request) -> dict[str, bool]:
+        previous = config.kiwoom_keys(body.env)[0]
         auth.save_broker_keys(body.env, body.app_key.strip(), body.secret_key.strip(), client_ip(request), actor=request.state.actor)
         apply_broker_keys()
-        return {"ok": True}
+        relink = svc.note_broker_key(body.env, body.app_key.strip(), previous)
+        return {"ok": True, "relink": relink}
 
     @api.delete("/settings/broker/keys/{env}")
     def broker_keys_delete(env: Literal["mock", "live"], _: Elevated, request: Request) -> dict[str, bool]:
+        previous = config.kiwoom_keys(env)[0]
         auth.delete_broker_keys(env, client_ip(request), actor=request.state.actor)
         apply_broker_keys()
+        if fallback := config.kiwoom_keys(env)[0]:  # .env 키로 돌아갔다: 그 키가 다른 계좌 것일 수 있다
+            svc.note_broker_key(env, fallback, previous)
         return {"ok": True}
 
     @api.post("/settings/broker/test")

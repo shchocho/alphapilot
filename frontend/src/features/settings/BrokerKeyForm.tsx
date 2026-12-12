@@ -26,8 +26,8 @@ export function BrokerKeyForm({ env, stored, onSaved }: { env: "mock" | "live"; 
     event.preventDefault();
     setBusy(true);
     try {
-      await elevated(() => api.put("/api/settings/broker/keys", { env, app_key: appKey.trim(), secret_key: secretKey.trim() }));
-      done("키를 암호화해 저장했습니다. 연결 확인을 눌러 보세요");
+      const { relink } = await elevated(() => api.put<{ relink?: boolean }>("/api/settings/broker/keys", { env, app_key: appKey.trim(), secret_key: secretKey.trim() }));
+      done(relink ? "키를 저장했습니다. 장부를 연 때와 다른 키라서 다음 장 시작 때 새 계좌 잔고로 장부를 다시 엽니다" : "키를 암호화해 저장했습니다. 연결 확인을 눌러 보세요");
     } catch (e) {
       notifyError(e);
     } finally {
