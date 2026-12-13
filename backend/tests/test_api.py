@@ -373,10 +373,9 @@ LIVE_KEYS = {"KIWOOM_LIVE_APP_KEY": "live-key", "KIWOOM_LIVE_SECRET_KEY": "live-
     ("env", "confirm", "expected"),
     [({}, "실전 매매를 시작합니다", "앱키가 서버에 설정되지 않았습니다"),
      (LIVE_KEYS, "실전 매매를 시작합니다", "ALLOW_LIVE_TRADING"),
-     ({**LIVE_KEYS, "ALLOW_LIVE_TRADING": "true"}, "네", "확인 문구"),
-     ({**LIVE_KEYS, "ALLOW_LIVE_TRADING": "true"}, "실전 매매를 시작합니다", "주문 실행기")],
+     ({**LIVE_KEYS, "ALLOW_LIVE_TRADING": "true"}, "네", "확인 문구")],
 )
-def test_live_switch_needs_every_condition_and_is_still_locked(tmp_path, monkeypatch, env, confirm, expected):
+def test_live_switch_needs_every_condition(tmp_path, monkeypatch, env, confirm, expected):
     client, service, _ = make(tmp_path, monkeypatch, **env)
     with client:
         session = Session(client)
@@ -387,7 +386,21 @@ def test_live_switch_needs_every_condition_and_is_still_locked(tmp_path, monkeyp
         session.stepup()
         r = session.post("/api/settings/env", {"env": "live", "confirm": confirm})
         assert r.status_code == 409 and expected in r.json()["error"]["message"]
-        assert service.settings().env == "sim"  # 어떤 경우에도 전환되지 않는다
+        assert service.settings().env == "sim"  # 하나라도 빠지면 전환되지 않는다
+
+
+def test_live_switch_with_every_condition_starts_stopped_and_asking_approval(tmp_path, monkeypatch):
+    client, service, _ = make(tmp_path, monkeypatch, **LIVE_KEYS, ALLOW_LIVE_TRADING="true")
+    with client:
+        session = Session(client)
+        session.setup()
+        session.login()
+        session.stepup()
+        r = session.post("/api/settings/env", {"env": "live", "confirm": "실전 매매를 시작합니다"})
+        assert r.status_code == 200, r.text
+        st = service.settings()
+        assert (st.env, st.state, st.automation_level) == ("live", "stopped", 1)
+        assert client.get("/api/settings").json()["broker"]["live"]["runner_available"] is True
 
 
 def test_broker_test_reports_missing_keys_without_calling_out(user):
@@ -544,7 +557,7 @@ def test_settings_and_sim_reset(running, ctx):
     client, service, _ = ctx
     data = client.get("/api/settings").json()
     assert data["engine"]["env"] == "sim" and data["broker"]["runner_available"] is True
-    assert data["broker"]["mock"]["runner_available"] is True and data["broker"]["live"]["runner_available"] is False
+    assert data["broker"]["mock"]["runner_available"] is True and data["broker"]["live"]["runner_available"] is True
     assert [o["value"] for o in data["options"]["automation"]] == [0, 1, 2, 3]
     assert running.put("/api/settings/engine", {"ai_model": "gpt-9"}).status_code == 422
     assert running.post("/api/settings/sim-reset", {"initial_cash": 50_000_000}).status_code == 200

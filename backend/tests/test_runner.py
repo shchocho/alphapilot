@@ -504,14 +504,20 @@ def test_going_back_to_the_linked_key_cancels_the_reopen(svc):
     assert "다시 열기를 취소했습니다" in ledger(svc, "broker")[0]
 
 
-def test_runner_opens_only_for_mock(svc):
-    assert svc.runner_available("mock") and not svc.runner_available("live") and not svc.runner_available("sim")
+def test_runner_opens_for_mock_and_live_and_live_needs_every_gate(svc):
+    assert svc.runner_available("mock") and svc.runner_available("live") and not svc.runner_available("sim")
     svc.switch_env("sim")
     assert svc.switch_env("mock").env == "mock"
-    svc.config.allow_live_trading = True
-    svc.config.kiwoom_live_app_key, svc.config.kiwoom_live_secret_key = SecretStr("lk"), SecretStr("ls")
-    with pytest.raises(EngineError, match="주문 실행기"):
+    with pytest.raises(EngineError, match="앱키"):
         svc.switch_env("live", svc.LIVE_CONFIRM_PHRASE)
+    svc.config.kiwoom_live_app_key, svc.config.kiwoom_live_secret_key = SecretStr("lk"), SecretStr("ls")
+    with pytest.raises(EngineError, match="ALLOW_LIVE_TRADING"):
+        svc.switch_env("live", svc.LIVE_CONFIRM_PHRASE)
+    svc.config.allow_live_trading = True
+    with pytest.raises(EngineError, match="확인 문구"):
+        svc.switch_env("live", "실전")
+    st = svc.switch_env("live", svc.LIVE_CONFIRM_PHRASE)
+    assert (st.env, st.state, st.automation_level) == ("live", "stopped", 1)  # 실전은 정지·모두 승인부터 시작한다
 
 
 async def test_cannot_leave_mock_while_an_order_is_open(svc, server, monkeypatch):

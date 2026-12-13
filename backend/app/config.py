@@ -71,8 +71,6 @@ class Settings(BaseSettings):
             problems.append("AP_ALLOWED_HOSTS에 접속할 실제 도메인을 넣으세요")
         if self.data_provider == "sample":
             problems.append("AP_DATA_PROVIDER=sample(가짜 데이터)로는 운영하지 않습니다")
-        if self.allow_live_trading and not self.has_kiwoom_keys("live"):
-            problems.append("ALLOW_LIVE_TRADING=true인데 키움 실전 키가 없습니다")
         return problems
 
     def kiwoom_keys(self, env: Literal["mock", "live"]) -> tuple[str, str]:

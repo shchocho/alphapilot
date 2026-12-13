@@ -278,7 +278,7 @@ def test_production_settings_are_checked_before_start():
     assert any("AP_SECRET_KEY" in p for p in _prod(AP_SECRET_KEY="short").production_problems())
     assert any("AP_ALLOWED_HOSTS" in p for p in _prod(AP_ALLOWED_HOSTS="localhost,127.0.0.1").production_problems())
     assert any("sample" in p for p in _prod(AP_DATA_PROVIDER="sample").production_problems())
-    assert any("실전 키" in p for p in _prod(ALLOW_LIVE_TRADING="true").production_problems())
+    assert _prod(ALLOW_LIVE_TRADING="true").production_problems() == []  # 실전 키는 화면에서 넣는다. 없으면 실전 전환이 막힌다
 
 
 def test_ops_paths_live_in_the_data_folder(tmp_path):

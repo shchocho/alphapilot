@@ -2,7 +2,8 @@
 
 주문을 실행하는 환경은 가상 계좌(sim)와 키움 모의투자(mock)다. 가상 계좌는 장 마감 뒤 일봉으로 하루를
 재현하고(sim.execute_day), 모의투자는 키움 주문 실행기(app/engine/runner.py)가 장중에 실제 주문을 낸다.
-실전(live)은 모의투자에서 하루 이상 검증한 뒤에 연다(RUNNER_ENVS). 그 전에는 실전으로 전환할 수 없다.
+실전(live)도 같은 실행기를 쓴다(2026-12-13 사용자 요청으로 모의투자 검증 없이 열었다. 모의 주문이 RC5006으로 거부돼 실제 키움 체결은 아직 확인 못 함).
+실전으로 바꾸면 자동화가 "모두 승인"으로 돌아가 승인한 계획만 주문이 된다.
 """
 
 from __future__ import annotations
@@ -69,8 +70,8 @@ PROTECTIVE_REASONS = frozenset({"stop", "trail_stop", "target", "next_open_exit"
 BREAKOUT_HOURS = range(10, 16)
 BREAKOUT_FILL_DELAY = timedelta(minutes=15)
 BREAKOUT_LAST_CHECK = time(15, 5)  # 이보다 늦으면 15분 뒤가 동시호가(15:20)를 넘으므로 그 정각 확인은 건너뛴다
-# 키움 주문 실행기를 켠 환경. 실전은 모의투자에서 주문·체결·취소를 검증한 뒤에 넣는다(docs/kiwoom-mock-runner.md)
-RUNNER_ENVS = frozenset({"mock"})
+# 키움 주문 실행기를 켠 환경. 실전은 2026-12-13 사용자 요청으로 모의투자 검증 없이 열었다(확인 못 한 항목: docs/kiwoom-mock-runner.md 6번)
+RUNNER_ENVS = frozenset({"mock", "live"})
 ACTIVE_ORDER_STATES = ("sending", "live", "unknown")  # Intent.order_state 중 아직 끝나지 않은 주문
 
 
@@ -434,7 +435,7 @@ class EngineService:
 
     @staticmethod
     def runner_available(env: str) -> bool:
-        """키움 주문 실행기를 그 환경에서 쓸 수 있는지. 지금은 모의투자만 열려 있다."""
+        """키움 주문 실행기를 그 환경에서 쓸 수 있는지(모의투자·실전)."""
         return env in RUNNER_ENVS
 
     def switch_env(self, target: str, confirm: str = "") -> EngineSettings:

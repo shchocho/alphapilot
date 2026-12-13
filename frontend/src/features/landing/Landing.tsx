@@ -557,7 +557,7 @@ function Enter({ children }: { children: ReactNode }) {
             <ul className="mt-6 max-w-reading space-y-3 text-body text-ink-secondary">
               <li>아이디, 비밀번호, 인증 앱의 6자리 코드가 모두 있어야 들어옵니다.</li>
               <li>처음이면 관리자에게 받은 초대 코드로 직접 등록합니다. 보기 전용 계정은 화면만 보고 주문·설정은 바꾸지 못합니다.</li>
-              <li>주문은 시뮬레이션과 키움 모의투자까지 연결돼 있습니다. 실전 주문은 아직 닫혀 있습니다.</li>
+              <li>주문은 시뮬레이션, 키움 모의투자, 키움 실전에 연결돼 있습니다. 실전은 서버 허용과 확인 문구가 있어야 바뀌고, 처음에는 주문마다 승인합니다.</li>
             </ul>
           )}
         </div>
