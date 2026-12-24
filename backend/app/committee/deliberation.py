@@ -152,7 +152,7 @@ def _identity(info: StockInfo, anonymize: bool) -> dict[str, str]:
 def _seat_lines(seats: list[Signal]) -> list[dict[str, Any]]:
     stance_ko = {"bullish": "강세", "bearish": "약세", "neutral": "중립", "abstain": "기권"}
     return [
-        {"좌석": s.label, "의견": stance_ko[s.stance], "값": round(s.value, 2), "확신": round(s.confidence, 2), "근거": s.summary}
+        {"위원": s.label, "의견": stance_ko[s.stance], "값": round(s.value, 2), "확신": round(s.confidence, 2), "근거": s.summary}
         for s in seats
     ]
 
@@ -189,7 +189,7 @@ def build_entry_report(ctx: EntryContext, *, anonymize: bool = False) -> str:
         "종가": round(ctx.close),
         "시장 국면": _regime_block(ctx.regime),
         "기법 평가": _technique_lines(ctx.techniques),
-        "좌석 의견": _seat_lines(ctx.seats),
+        "위원 의견": _seat_lines(ctx.seats),
         "주문 계획(규칙이 계산, 변경 불가 범위)": {
             "근거 기법": ctx.primary.name, "진입 방식": entry_kind, "예상 진입가": round(plan.reference_price),
             "돌파 기준가": plan.trigger, "추격 한도": plan.chase_limit, "계획 손절가": plan.stop,
@@ -217,7 +217,7 @@ def build_holding_report(ctx: HoldingContext, *, anonymize: bool = False) -> str
         },
         "시장 국면": _regime_block(ctx.regime),
         "기법 평가": _technique_lines(ctx.techniques),
-        "좌석 의견": _seat_lines(ctx.seats),
+        "위원 의견": _seat_lines(ctx.seats),
         "계좌 상황": ctx.portfolio,
         "허용 행동": ["SELL", "HOLD"],
         "참고": "손절·추적 손절·기법의 청산 규칙은 이 심의와 상관없이 규칙이 실행한다. 여기서는 그보다 먼저 팔지 여부만 판단한다.",
@@ -244,12 +244,15 @@ class Transcript:
 
 async def _ask(llm: LlmClient, budget: Budget, transcript: Transcript, *, role: str, label: str, shared: str,
                task: str, schema: dict[str, Any], model_cls: type[BaseModel]) -> BaseModel:
-    budget.check()
-    try:
-        result = await llm.complete(system=CHARTER, shared=shared, task=task, schema=schema, role=role)
-    except LlmError as exc:
-        budget.record(role, getattr(exc, "usage", None), False, exc.kind)
-        raise
+    for last_try in (False, True):
+        budget.check()
+        try:
+            result = await llm.complete(system=CHARTER, shared=shared, task=task, schema=schema, role=role)
+            break
+        except LlmError as exc:
+            budget.record(role, getattr(exc, "usage", None), False, exc.kind)
+            if last_try or exc.kind != "invalid_output":  # 형식이 어긋난 응답은 같은 질문을 한 번 더 하면 대개 풀린다(Anthropic 안내)
+                raise
     try:
         parsed = model_cls.model_validate_json(result.text)
     except ValidationError as exc:

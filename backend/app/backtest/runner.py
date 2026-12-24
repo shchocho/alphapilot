@@ -20,6 +20,7 @@ from app.engine.core import EngineConfig, EntryPrefilter, finalize_cycle, prepar
 from app.engine.sim import end_of_day, execute_day
 from app.indicators.features import Market
 from app.regime.regime import RegimeState
+from app.risk.breakers import ETF_EXIT
 
 WARMUP_BARS = 252  # 1년 치 봉이 쌓인 뒤부터 매매(상대강도·52주 고저 계산)
 
@@ -108,7 +109,7 @@ def run_backtest(
         result.fills.extend(day_result.fills)
         for fill in day_result.fills:
             if fill.side == "sell":
-                exits.append((day, fill.reason, float(fill.pnl or 0)))
+                exits.append((day, ETF_EXIT if fill.technique == ETF_EXIT else fill.reason, float(fill.pnl or 0)))
         for intent, why in day_result.skipped:
             result.rejected.append({"day": day.isoformat(), "code": intent.code, "name": intent.name, "stage": "미체결", "reason": why})
 

@@ -3,21 +3,53 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.committee.llm import DEFAULT_MODEL, EFFORTS, SELECTABLE_MODELS
+from app.committee.deliberation import DEPTH_LABELS
+from app.committee.llm import DEFAULT_MODEL, EFFORTS, MODEL_LABELS, SELECTABLE_MODELS
 from app.core.clock import now_kst
 from app.core.market_rules import CostModel
-from app.risk.limits import RiskLimits
+from app.core.models import CONVICTION_LABEL
+from app.risk.limits import LIMIT_LABELS, RiskLimits
 from app.store.db import KV
-from app.techniques.registry import DEFAULT_ENTRY_KEYS, ENTRY_KEYS
+from app.techniques.registry import DEFAULT_ENTRY_KEYS, ENTRY_KEYS, metas
 
 AUTOMATION_LABELS: dict[int, str] = {0: "알림만", 1: "모두 승인", 2: "한도 안 자동", 3: "완전 자동"}
 STATE_LABELS: dict[str, str] = {"running": "가동 중", "paused": "일시정지", "stopped": "정지"}
 ENV_LABELS: dict[str, str] = {"sim": "시뮬레이션", "mock": "모의투자", "live": "실전"}
+# 설정과 한도의 화면 이름. 장부의 '설정 변경' 줄과 입력 오류 안내에 쓴다
+FIELD_LABELS: dict[str, str] = {
+    "automation_level": "자동화 단계", "auto_max_order_value": "자동 매수 한도", "decider": "판단 주체", "ai_model": "AI 모델",
+    "ai_depth": "심의 깊이", "ai_effort": "AI가 생각하는 정도", "ai_daily_budget_usd": "하루 AI 예산(달러)", "max_candidates": "하루 심의 후보 수",
+    "etf_share": "ETF 몫", "enabled_techniques": "쓰는 기법", "commission_rate": "수수료", "sell_tax_rate": "매도세",
+    "slippage_rate": "체결 오차", "sim_initial_cash": "시작 자금", "extra_holidays": "휴장일 추가", **LIMIT_LABELS,
+}
+VALUE_LABELS: dict[str, dict[Any, str]] = {
+    "automation_level": dict(AUTOMATION_LABELS), "decider": {"ai": "AI 위원회", "rules": "규칙 위원회", "hybrid": "규칙 + AI 분기"},
+    "ai_model": dict(MODEL_LABELS), "ai_depth": dict(DEPTH_LABELS), "ai_effort": {"low": "낮게", "medium": "보통", "high": "높게"}, "min_buy_conviction": dict(CONVICTION_LABEL),
+    "enabled_techniques": {m.key: m.name for m in metas()},
+}
+
+
+def field_text(key: str, value: Any) -> str:
+    """설정·한도 값을 화면에 적는 모양으로."""
+    names = VALUE_LABELS.get(key, {})
+    if isinstance(value, list):
+        return "·".join(names.get(v, str(v)) for v in value) or "없음"
+    if value in names:
+        return names[value]
+    if key.endswith(("_pct", "_rate", "_share")):
+        return f"{value * 100:g}%"
+    return f"{value:,}" if isinstance(value, int) else f"{value}"
+
+
+def changes_text(before: BaseModel, after: BaseModel, keys: Iterable[str]) -> str:
+    """장부에 적을 변경 내용. 예: '하루 손실 한도 2% → 3%'."""
+    return ", ".join(f"{FIELD_LABELS.get(k, k)} {field_text(k, getattr(before, k))} → {field_text(k, getattr(after, k))}" for k in keys)
 
 
 class EngineSettings(BaseModel):
@@ -35,11 +67,12 @@ class EngineSettings(BaseModel):
     ai_daily_budget_usd: float = Field(5.0, ge=0, le=500)
     max_candidates: int = Field(8, ge=1, le=30)
 
+    etf_share: float = Field(0.7, ge=0, le=1)  # ETF 추세 분산이 쓰는 몫. 나머지를 종목 기법이 쓴다(docs/research/13)
     enabled_techniques: list[str] = Field(default_factory=lambda: list(DEFAULT_ENTRY_KEYS))
     commission_rate: float = Field(0.00015, ge=0, le=0.01)
     sell_tax_rate: float = Field(0.0020, ge=0, le=0.01)
     slippage_rate: float = Field(0.0005, ge=0, le=0.02)
-    sim_initial_cash: int = Field(30_000_000, ge=1_000_000, le=100_000_000_000)
+    sim_initial_cash: int = Field(30_000_000, ge=100_000, le=100_000_000_000)
     extra_holidays: list[str] = Field(default_factory=list)
 
     @field_validator("ai_model")
@@ -53,7 +86,7 @@ class EngineSettings(BaseModel):
     @classmethod
     def _known_effort(cls, value: str) -> str:
         if value not in EFFORTS:
-            raise ValueError("effort 값이 잘못됐습니다")
+            raise ValueError("'AI가 생각하는 정도'에 고를 수 없는 값입니다")
         return value
 
     @field_validator("enabled_techniques")
@@ -89,6 +122,17 @@ def tolerant_load[M: BaseModel](model: type[M], raw: Any) -> tuple[M, list[str]]
         return model(), [WHOLE]
 
 
+def kv_put(s: Session, key: str, value: Any) -> None:
+    """다른 저장과 한 트랜잭션에 넣을 때 쓴다. 따로 저장할 때는 KVStore.set."""
+    payload = json.dumps(value, ensure_ascii=False, default=str)
+    stamp = now_kst().isoformat(timespec="seconds")
+    row = s.get(KV, key)
+    if row is None:
+        s.add(KV(key=key, value=payload, updated_at=stamp))
+    else:
+        row.value, row.updated_at = payload, stamp
+
+
 class KVStore:
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._sf = session_factory
@@ -99,14 +143,8 @@ class KVStore:
         return json.loads(row.value) if row is not None else default
 
     def set(self, key: str, value: Any) -> None:
-        payload = json.dumps(value, ensure_ascii=False, default=str)
         with self._sf() as s, s.begin():
-            row = s.get(KV, key)
-            stamp = now_kst().isoformat(timespec="seconds")
-            if row is None:
-                s.add(KV(key=key, value=payload, updated_at=stamp))
-            else:
-                row.value, row.updated_at = payload, stamp
+            kv_put(s, key, value)
 
     def load_settings(self) -> EngineSettings:
         return self.load_settings_checked()[0]

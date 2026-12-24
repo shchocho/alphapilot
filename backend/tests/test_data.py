@@ -6,6 +6,8 @@ import pytest
 
 from app.broker.kiwoom.errors import KiwoomError
 from app.config import Settings
+from app.core import clock
+from app.core.clock import kst
 from app.data.kiwoom import KiwoomProvider
 from app.data.naver import parse_chart_xml
 from app.data.provider import DataProviderError, clean_bars
@@ -141,8 +143,19 @@ def test_refresh_refetches_everything_when_adjusted_prices_changed():
     split = bars.copy()
     split[["open", "high", "low", "close"]] = split[["open", "high", "low", "close"]] / 5  # 액면분할
     report = refresh_bars(_ScriptedProvider({"005930": split}), store, ["005930"])
-    assert report.refetched == ["005930"]
+    assert report.refetched == ["005930"] and report.rebased == {"005930": pytest.approx(0.2)}  # 보유 수량을 옮길 때 쓰는 비율
     assert store.load("005930")["close"].iloc[0] == pytest.approx(split["close"].iloc[0])
+
+
+def test_refresh_ignores_todays_unfinished_bar_until_the_market_closes(monkeypatch):
+    store = make_store()
+    bars = SampleProvider(end=date(2026, 11, 13)).daily_bars("005930", 120)
+    monkeypatch.setattr(clock, "now_kst", lambda: kst(2026, 11, 13, 14, 0))
+    refresh_bars(_ScriptedProvider({"005930": bars}), store, ["005930"])
+    assert store.last_dates()["005930"] == "2026-11-12"
+    monkeypatch.setattr(clock, "now_kst", lambda: kst(2026, 11, 13, 15, 31))
+    refresh_bars(_ScriptedProvider({"005930": bars}), store, ["005930"])
+    assert store.last_dates()["005930"] == "2026-11-13"
 
 
 def test_refresh_records_failures_without_stopping():
@@ -152,6 +165,24 @@ def test_refresh_records_failures_without_stopping():
     assert "999999" in report.failed
     assert report.updated == ["005930"]
     assert not report.ok
+
+
+def test_refresh_asks_once_more_for_a_code_that_failed_for_a_moment():
+    store = make_store()
+    bars = SampleProvider(end=date(2026, 11, 13)).daily_bars("005930", 40)
+    asked: list[str] = []
+
+    class Hiccup:
+        name = "hiccup"
+
+        def daily_bars(self, code, count):
+            asked.append(code)
+            if code == "069500" and asked.count(code) == 1:
+                raise DataProviderError("잠깐 막힘")
+            return bars
+
+    report = refresh_bars(Hiccup(), store, ["069500", "005930", "000660"])
+    assert report.ok and asked == ["069500", "005930", "000660", "069500"] and "069500" in store.last_dates()
 
 
 # ── 키움 공급자: 네이버로 물러서기 ────────────────────────────────────────────

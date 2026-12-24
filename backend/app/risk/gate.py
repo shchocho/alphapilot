@@ -133,7 +133,7 @@ def gate_buy(decision: Decision, plan: EntryPlan, info: StockInfo, ctx: GateCont
     if decision.status != "ok":
         return _block(result, "decision_status", f"판단이 보류 상태입니다({decision.status_detail or '검토 필요'})")
     if ctx.breaker.halt_engine or ctx.breaker.new_buys_blocked:
-        reason = ctx.breaker.reasons[0] if ctx.breaker.reasons else "회로차단기 작동"
+        reason = ctx.breaker.reasons[0] if ctx.breaker.reasons else "손실 한도에 닿았습니다"
         return _block(result, "circuit_breaker", reason)
     if not ctx.allow_new_buys and plan.regime_exempt_cap is None and not own:
         return _block(result, "market_regime", "시장 국면이 신규 매수를 허용하지 않습니다")
@@ -207,7 +207,7 @@ def gate_buy(decision: Decision, plan: EntryPlan, info: StockInfo, ctx: GateCont
             return _block(result, "own_budget", f"기법 자기 예산 {plan.own_budget_pct * 100:g}%의 남은 금액이 한 종목 크기의 절반에 못 미칩니다")
     else:
         heat_room = ctx.equity * limits.max_heat_pct - ctx.open_risk() - ctx.pending_risk
-        qty = _clamp(result, qty, heat_room, risk_per_share, "max_heat", f"열린 위험 합계 {limits.max_heat_pct * 100:.0f}%")
+        qty = _clamp(result, qty, heat_room, risk_per_share, "max_heat", f"손절 시 총손실 상한 {limits.max_heat_pct * 100:.0f}%")
         cap = ctx.exposure_cap if plan.regime_exempt_cap is None else max(ctx.exposure_cap, plan.regime_exempt_cap)
         exposure_room = ctx.equity * cap - ctx.invested() - ctx.pending_value
         label = "시장 국면 노출 상한" if cap == ctx.exposure_cap else "국면과 따로 움직이는 기법의 노출 상한"
@@ -216,7 +216,8 @@ def gate_buy(decision: Decision, plan: EntryPlan, info: StockInfo, ctx: GateCont
     qty = _clamp(result, qty, cash_room, ref, "cash", f"현금(최소 {limits.min_cash_pct * 100:.0f}% 유지)")
 
     if qty < 1:
-        return _block(result, "zero_qty", "한도를 적용하니 살 수 있는 수량이 없습니다")
+        first = next((s.detail for s in result.steps if s.qty_after == 0), "")  # 수량을 처음 0으로 만든 한도
+        return _block(result, "zero_qty", f"한도를 적용하니 살 수 있는 수량이 없습니다({first})")
     result.qty = qty
     result.order_value = int(round(qty * ref))
     result.risk_amount = int(round(qty * risk_per_share))

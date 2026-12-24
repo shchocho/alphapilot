@@ -7,12 +7,13 @@ from dataclasses import asdict, fields
 from datetime import date
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import now_kst
 from app.core.models import Fill, Intent, Portfolio, Position
 from app.engine.core import DecisionRecord
+from app.risk.breakers import ETF_EXIT
 from app.store.db import AccountRow, DecisionRow, DepositRow, EquityRow, IntentRow, PositionRow, TradeRow
 
 _INTENT_COLUMNS = {"id", "chain_id", "decision_id", "created_on", "trade_date", "code", "name", "side", "qty", "status"}
@@ -89,11 +90,24 @@ def intent_to_dict(row: IntentRow) -> dict[str, Any]:
     }
 
 
-def upsert_intent(s: Session, env: str, intent: Intent, expires_at: str | None = None) -> None:
-    existing = s.get(IntentRow, intent.id)
-    if existing is not None:
+def scoped(env: str, key: str) -> str:
+    """계획·판단 번호는 환경이 달라도 겹치면 안 된다. 같은 날 같은 종목을 가상 계좌와 키움 계좌가 함께 다루므로 키움 환경에는 이름을 붙인다."""
+    return key if env == "sim" else f"{env}-{key}"
+
+
+def _replace(s: Session, env: str, existing: IntentRow | DecisionRow | None) -> None:
+    """같은 번호로 다시 적기 전에 옛 줄을 지운다. 이름을 붙이기 전에 남긴 다른 환경의 기록이면 지우지 않고 이름을 붙여 둔다."""
+    if existing is None:
+        return
+    if existing.env == env:
         s.delete(existing)
-        s.flush()
+    else:
+        existing.id = f"{existing.env}-old-{existing.id}"
+    s.flush()
+
+
+def upsert_intent(s: Session, env: str, intent: Intent, expires_at: str | None = None) -> None:
+    _replace(s, env, s.get(IntentRow, intent.id))
     s.add(intent_to_row(env, intent, expires_at))
 
 
@@ -126,10 +140,7 @@ def intents_for(s: Session, env: str, *, trade_date: date | None = None, statuse
 # ── 판단·체결·자산 ────────────────────────────────────────────────────────────
 
 def save_decision(s: Session, env: str, record: DecisionRecord) -> None:
-    existing = s.get(DecisionRow, record.id)
-    if existing is not None:
-        s.delete(existing)
-        s.flush()
+    _replace(s, env, s.get(DecisionRow, record.id))
     cost = float((record.transcript or {}).get("cost_usd", 0.0))
     s.add(DecisionRow(
         id=record.id, env=env, as_of=record.as_of.isoformat(), code=record.info.code, name=record.info.name,
@@ -181,7 +192,7 @@ def save_equity(s: Session, env: str, day: date, equity: float, cash: int, expos
 
 
 def equity_history(s: Session, env: str) -> list[tuple[date, float]]:
-    """일별 자산. 손실 비교용이라 그 뒤에 들어온 입금을 더해 둔다(입금이 수익처럼 보이지 않게)."""
+    """일별 자산. 손실 비교용이라 그 뒤에 넣고 뺀 돈에 맞춰 둔다(입출금이 손익처럼 보이지 않게)."""
     rows = s.execute(select(EquityRow.d, EquityRow.equity).where(EquityRow.env == env).order_by(EquityRow.d)).all()
     return deposit_adjusted([(date.fromisoformat(d), float(e)) for d, e in rows], deposit_list(s, env))
 
@@ -190,22 +201,36 @@ def equity_history(s: Session, env: str) -> list[tuple[date, float]]:
 
 def deposit_list(s: Session, env: str) -> list[tuple[str | None, int]]:
     """(그 뒤에 들어온 자산 기록 날짜, 금액). 날짜가 None이면 첫 자산 기록보다 먼저 들어왔다."""
-    return [(d, int(a)) for d, a in s.execute(select(DepositRow.after_day, DepositRow.amount).where(DepositRow.env == env)).all()]
+    return [(d, int(a)) for d, a in s.execute(select(DepositRow.after_day, DepositRow.amount).where(DepositRow.env == env).order_by(DepositRow.id)).all()]
 
 
 def deposit_adjusted(points: list[tuple[date, float]], deposits: list[tuple[str | None, int]]) -> list[tuple[date, float]]:
-    """각 날의 자산에 그 날 기록 뒤에 들어온 입금을 더한다. 오늘 자산과 나눠 보면 입금을 뺀 손익률이 된다."""
-    return [(d, e + sum(a for after, a in deposits if after is not None and d.isoformat() <= after)) for d, e in points]
+    """각 날의 자산을 그 뒤에 넣고 뺀 돈에 맞춘다. 오늘 자산과 나눠 보면 입출금을 뺀 손익률이 된다.
+
+    넣은 돈은 그만큼 더한다(이미 잃은 금액이 입금 뒤에 작아 보이지 않게). 뺀 돈은 남은 비율로 줄인다(같은 금액을 빼면 손실률이 커 보인다).
+    shortcut: 남은 비율은 빼기 전 마지막 장 마감 자산으로 잰다. 장중에 크게 움직인 날 빼면 그 등락만큼 어긋나니, 문제가 되면 뺄 때의 자산을 함께 적는다.
+    """
+    out = dict(points)
+    for after, amount in deposits:  # 기록한 차례대로
+        past = [d for d in out if after is not None and d.isoformat() <= after]
+        base = out[max(past)] if past else 0.0
+        for d in past:
+            out[d] = out[d] + amount if amount > 0 or base <= 0 else out[d] * max(0.0, base + amount) / base
+    return [(d, out[d]) for d, _ in points]
 
 
-def add_deposit(s: Session, env: str, amount: int, *, note: str = "", actor: str = "") -> DepositRow:
-    """장부 현금과 고점 자산에 입금액을 더하고 기록한다. 계좌(AccountRow)가 있어야 한다."""
+def add_deposit(s: Session, env: str, amount: int, *, equity: float = 0.0, note: str = "", actor: str = "") -> DepositRow:
+    """장부 현금과 고점 자산에 입금액을 더하고 기록한다. 계좌(AccountRow)가 있어야 한다.
+
+    equity: 지금 자산. 돈을 뺄 때(음수)만 쓴다: 고점도 같은 비율로 줄여야 잃지 않은 돈이 낙폭으로 보이지 않는다.
+    """
     account = s.get(AccountRow, env)
     if account is None:
         raise ValueError(f"{env} 계좌가 없습니다")
     last_day = s.execute(select(EquityRow.d).where(EquityRow.env == env).order_by(EquityRow.d.desc()).limit(1)).scalar_one_or_none()
     account.cash = int(account.cash) + amount
-    account.peak_equity = float(account.peak_equity) + amount
+    peak = float(account.peak_equity)
+    account.peak_equity = peak * max(0.0, equity + amount) / equity if amount < 0 < equity else peak + amount
     row = DepositRow(env=env, amount=amount, after_day=last_day, note=note, actor=actor, created_at=_stamp())
     s.add(row)
     s.flush()
@@ -217,11 +242,21 @@ def deposit_to_dict(row: DepositRow) -> dict[str, Any]:
 
 
 def recent_exits(s: Session, env: str, limit: int = 10) -> list[tuple[date, str, float]]:
+    """최근 청산 (날짜, 사유, 손익) 오름차순. 같은 날 같은 종목이 나뉘어 팔린 것은 한 건으로 묶는다(연속 손절을 두 번 세지 않게).
+
+    ETF를 판 것은 사유를 ETF_EXIT로 바꿔 넘긴다.
+    """
     rows = s.execute(
-        select(TradeRow.day, TradeRow.reason, TradeRow.pnl).where(TradeRow.env == env, TradeRow.side == "sell")
-        .order_by(TradeRow.id.desc()).limit(limit)
+        select(TradeRow.day, TradeRow.code, case((TradeRow.technique == ETF_EXIT, ETF_EXIT), else_=TradeRow.reason), TradeRow.pnl)
+        .where(TradeRow.env == env, TradeRow.side == "sell")
+        .order_by(TradeRow.id.desc()).limit(limit * 5)
     ).all()
-    return [(date.fromisoformat(d), reason, float(pnl or 0)) for d, reason, pnl in reversed(rows)]
+    grouped: dict[tuple[str, str], tuple[str, float]] = {}
+    for d, code, reason, pnl in rows:
+        last_reason, total = grouped.get((d, code), (reason, 0.0))
+        grouped[(d, code)] = (last_reason, total + float(pnl or 0))
+    latest = list(grouped.items())[:limit]
+    return [(date.fromisoformat(d), reason, total) for (d, _), (reason, total) in reversed(latest)]
 
 
 def reset_env(s: Session, env: str, initial_cash: int) -> None:

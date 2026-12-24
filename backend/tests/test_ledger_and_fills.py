@@ -237,6 +237,20 @@ def test_a_breakout_checked_on_the_hour_buys_only_when_confirmed_at_the_recorded
     assert result.fills[0].price == 50_800  # 15분 뒤 현재가를 못 받으면 종가
 
 
+def test_a_confirmed_breakout_is_not_bought_above_the_chase_limit():
+    intent = buy_intent(entry_type="trigger", trigger=50_000, chase_limit=50_500, confirmed_at="2026-11-10T10:00+09:00", fill_price=50_700.0)
+    portfolio = Portfolio(cash=10_000_000)
+    result = execute_day(D1, portfolio, [intent], {"000001": bar(49_800, 51_000, 49_700, 50_900)}, CostModel())
+    assert not result.fills and "추격 한도" in result.skipped[0][1]
+
+
+def test_a_breakout_bought_at_the_open_is_stopped_by_the_low_of_the_same_day():
+    """시가에 샀으면 그날 저가는 반드시 산 뒤의 일이다. 종가가 회복했어도 손절로 적는다."""
+    intent = buy_intent(entry_type="trigger", trigger=50_000, stop=47_000)
+    result = execute_day(D1, Portfolio(cash=10_000_000), [intent], {"000001": bar(50_200, 51_000, 46_500, 50_400)}, CostModel())
+    assert [(f.side, f.reason) for f in result.fills] == [("buy", "entry_trigger"), ("sell", "stop")]
+
+
 def test_volatility_breakout_computes_trigger_from_todays_open():
     pf = Portfolio(cash=1_000_000)
     intent = buy_intent(entry_type="vb", vb_k=0.5, vb_range=2_000.0, stop=1, exit_on_next_open=True, trail_mult=None)

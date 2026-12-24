@@ -10,11 +10,17 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from app.api import factory as factory_module
+from app.api import security as security_module
+from app.api import views
 from app.api.factory import create_app
 from app.api.security import SESSION_COOKIE, AuthError
 from app.config import Settings
+from app.core.clock import kst
+from app.core.models import Position
 from app.data.sample import SampleProvider
 from app.data.universe import load_universe
+from app.engine import repo
 from app.engine import service as service_module
 from app.engine.core import Event
 from app.engine.service import EngineService
@@ -83,6 +89,7 @@ def make(tmp_path, monkeypatch, **env) -> tuple[TestClient, EngineService, Setti
     stocks = load_universe()[:16]
     monkeypatch.setattr(service_module, "load_universe", lambda: stocks)
     monkeypatch.setattr(service_module, "universe_map", lambda: {s.code: s for s in stocks})
+    monkeypatch.setattr(service_module, "ETFS", ())
     config = Settings(_env_file=None, AP_DATA_PROVIDER="sample", AP_DATA_DIR=str(tmp_path), **env)
     factory = make_session_factory(make_engine(None))
     service = EngineService(config, factory, provider=SampleProvider(end=END))
@@ -111,12 +118,29 @@ def user(ctx) -> Session:
 def test_health_is_public_but_everything_else_needs_login(ctx):
     client, _, _ = ctx
     health = client.get("/api/health").json()
-    assert health["ok"] is True and health["checks"] == {"db": "ok", "scheduler": "off"}
+    assert health["ok"] is True and health["checks"] == {"db": "ok", "scheduler": "off", "trading": "off"}
+    assert client.get("/api/health/trading").json() == {"trading": "off"}  # 꺼 둔 엔진은 고장이 아니다
     for url in ("/api/status", "/api/dashboard", "/api/portfolio", "/api/settings", "/api/ledger", "/api/events", "/api/backtests"):
         r = client.get(url)
         assert r.status_code == 401, url
         assert r.json()["error"]["code"] == "not_authenticated"
     assert client.post("/api/engine/stop").status_code == 401
+
+
+def test_a_stalled_paper_account_is_visible_from_outside_but_does_not_restart_the_server(ctx, monkeypatch):
+    """2026-12-15~24: 서버는 '정상'이라고 답했지만 거래일을 처리하지 못하고 있었다."""
+    client, svc, _ = ctx
+    svc.kv.save_settings(svc.settings().model_copy(update={"state": "running"}))
+    svc.kv.set("last_cycle:sim", {"day": "2026-11-12"})
+    with svc.sf() as s, s.begin():
+        repo.get_account(s, "sim", 30_000_000).sim_day = "2026-11-12"
+    monkeypatch.setattr(factory_module, "now_kst", lambda: kst(2026, 11, 13, 22, 0))
+    assert client.get("/api/health/trading").json() == {"trading": "ok"}  # 13일 처리는 아직 하는 중일 수 있다
+    monkeypatch.setattr(factory_module, "now_kst", lambda: kst(2026, 11, 15, 9, 0))
+    r = client.get("/api/health/trading")
+    assert r.status_code == 503 and r.json() == {"trading": "behind"}
+    health = client.get("/api/health")
+    assert health.status_code == 200 and health.json()["checks"]["trading"] == "behind"
 
 
 def test_setup_then_login_sets_a_hardened_session_cookie(ctx):
@@ -184,11 +208,36 @@ def test_repeated_failures_are_rate_limited(ctx):
     assert r.status_code == 429 and r.json()["error"]["code"] == "too_many_attempts"
 
 
+def test_failures_from_other_addresses_do_not_lock_the_owner_out(ctx):
+    client, _, _ = ctx
+    session = Session(client)
+    session.setup()
+    auth = client.app.state.auth
+    for k in range(25):
+        auth._record_attempt(f"203.0.113.{k}", False)
+    session.login()
+    # 주소만 알면 누구나 해 볼 수 있는 초대 코드는 전체 합계로도 막는다
+    assert client.post("/api/auth/invite", json={"code": "AAAA-BBBB-CCCC", "password": PASSWORD}).status_code == 429
+
+
+def test_logins_are_checked_one_at_a_time(ctx, monkeypatch):
+    client, _, _ = ctx
+    session = Session(client)
+    session.setup()
+    monkeypatch.setattr(security_module, "LOGIN_WAIT_SECONDS", 0)
+    lock = client.app.state.auth._login_lock
+    body = {"username": USERNAME, "password": "wrong password here", "code": "000000"}
+    with lock:
+        assert client.post("/api/auth/login", json=body).status_code == 429
+    assert client.post("/api/auth/login", json=body).status_code == 401  # 틀린 시도 뒤에도 자물쇠는 풀려 있다
+    session.login()
+
+
 def test_state_changing_requests_need_the_csrf_header(user, ctx):
     client, _, _ = ctx
-    assert client.post("/api/engine/pause").status_code == 403
-    assert client.post("/api/engine/pause", headers={"x-csrf-token": "forged"}).status_code == 403
-    assert user.post("/api/engine/pause").status_code == 200
+    assert client.post("/api/engine/stop").status_code == 403
+    assert client.post("/api/engine/stop", headers={"x-csrf-token": "forged"}).status_code == 403
+    assert user.post("/api/engine/stop").status_code == 200
     assert client.get("/api/status").status_code == 200  # 읽기는 헤더가 없어도 된다
 
 
@@ -324,6 +373,37 @@ def test_oversized_body_and_bad_paths_are_rejected(user, ctx):
     assert user.post("/api/engine/advance", {"days": 9999}).status_code == 422
 
 
+async def test_a_body_sent_in_chunks_stops_at_the_limit(ctx):
+    """길이를 알리지 않고 나눠 보내는 요청. TestClient는 본문을 다 모아서 보내므로 ASGI로 직접 부른다."""
+    client, _, _ = ctx
+    read, statuses = [], []
+
+    async def receive():
+        read.append(1)
+        return {"type": "http.request", "body": b"x" * 100_000, "more_body": len(read) < 50}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            statuses.append(message["status"])
+
+    path = "/api/auth/login"
+    await client.app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http", "path": path,
+                      "raw_path": path.encode(), "query_string": b"", "root_path": "", "client": ("203.0.113.9", 1), "server": ("testserver", 80),
+                      "headers": [(b"host", b"testserver"), (b"content-type", b"application/json")]}, receive, send)
+    assert statuses and 400 <= statuses[0] < 500 and len(read) < 15
+
+
+def test_input_errors_name_the_field_in_korean(user):
+    def message(url, body):
+        r = user.put(url, body)
+        assert r.status_code == 422
+        return r.json()["error"]["message"]
+
+    assert message("/api/settings/limits", {"max_position_pct": 9}) == "'한 종목 최대 비중'에 넣은 값이 범위를 벗어났습니다. 50% 이하로 넣으세요"
+    assert message("/api/settings/limits", {"daily_loss_limit_pct": 0.19}) == "손실 한도는 하루 ≤ 한 주 ≤ 한 달 순서여야 합니다"
+    assert message("/api/settings/engine", {"automation_level": "높게"}) == "'자동화 단계'에 넣은 값을 저장할 수 없습니다. 다시 확인하세요"
+
+
 def test_secrets_never_appear_in_responses(tmp_path, monkeypatch):
     client, _, _ = make(tmp_path, monkeypatch, KIWOOM_MOCK_APP_KEY="MOCK-APP-KEY-VALUE", KIWOOM_MOCK_SECRET_KEY="MOCK-SECRET-VALUE",
                         ANTHROPIC_API_KEY="sk-ant-test-value")
@@ -352,12 +432,19 @@ def test_loosening_limits_needs_step_up_but_tightening_does_not(user):
 def test_raising_automation_level_needs_step_up(user):
     assert user.put("/api/settings/engine", {"automation_level": 3}).status_code == 403
     assert user.put("/api/settings/engine", {"automation_level": 0}).status_code == 200
+    raised = {"auto_max_order_value": 5_000_000, "ai_daily_budget_usd": 20, "etf_share": 0.9}
+    for key, value in raised.items():
+        assert user.put("/api/settings/engine", {key: value}).status_code == 403, key
+        assert user.put("/api/settings/engine", {key: 0.1 if key == "etf_share" else 1}).status_code == 200, key
+    assert user.put("/api/settings/engine", {"automation_level": "높게"}).status_code == 422
     user.stepup()
     assert user.put("/api/settings/engine", {"automation_level": 3}).json()["automation_level"] == 3
+    assert user.put("/api/settings/engine", raised).status_code == 200
 
 
 def test_restarting_a_stopped_engine_needs_step_up(user):
     assert user.post("/api/engine/refresh-data").status_code == 200
+    assert user.post("/api/engine/pause").status_code == 409  # 정지를 일시정지로 바꿔 재인증을 건너뛰지 못한다
     r = user.post("/api/engine/start")
     assert r.status_code == 403 and r.json()["error"]["code"] == "stepup_required"
     user.stepup()
@@ -401,6 +488,21 @@ def test_live_switch_with_every_condition_starts_stopped_and_asking_approval(tmp
         st = service.settings()
         assert (st.env, st.state, st.automation_level) == ("live", "stopped", 1)
         assert client.get("/api/settings").json()["broker"]["live"]["runner_available"] is True
+
+
+def test_leaving_a_broker_account_needs_step_up_and_a_warning_about_holdings(user, ctx):
+    client, svc, _ = ctx
+    svc.kv.save_settings(svc.settings().model_copy(update={"env": "mock"}))
+    with svc.sf() as s, s.begin():
+        portfolio = repo.load_portfolio(s, "mock", 1_000_000)
+        portfolio.positions["005930"] = Position("005930", "삼성전자", 1, 70_000.0, END, "vcp", 65_000, 5_000.0)
+        repo.save_portfolio(s, "mock", portfolio, 1_000_000)
+    assert user.post("/api/settings/env", {"env": "sim"}).json()["error"]["code"] == "stepup_required"
+    user.stepup()
+    r = user.post("/api/settings/env", {"env": "sim"})
+    assert r.status_code == 409 and "1종목" in r.json()["error"]["message"] and "손절 감시" in r.json()["error"]["message"]
+    assert r.json()["error"]["code"] == "holdings_left"  # 화면은 이 코드를 보고 두고 바꿀지 다시 묻는다
+    assert user.post("/api/settings/env", {"env": "sim", "leave_holdings": True}).json() == {"env": "sim"}
 
 
 def test_broker_test_reports_missing_keys_without_calling_out(user):
@@ -547,6 +649,7 @@ def test_backtest_runs_and_is_stored(running, ctx):
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["params"]["decider"] == "rules" and data["params"]["techniques"] == ["turtle", "canslim_daily"]
+    assert data["params"]["etf_share"] == client.get("/api/settings").json()["engine"]["etf_share"] > 0
     assert data["curve"] and "cagr" in data["summary"]
     assert client.get("/api/backtests").json()["runs"][0]["id"] == data["id"]
     assert client.get(f"/api/backtests/{data['id']}").json()["summary"] == data["summary"]
@@ -621,6 +724,10 @@ def test_first_page_carries_the_latest_cycle_counts_without_stock_names(tmp_path
             data = re.search(r'<script type="application/json" id="ap-funnel">(.*?)</script></head>', page.text)
             assert data and json.loads(data.group(1)) == {"day": "2026-12-04", "counts": [143, 28, 2, 1], "plans": [{"name": "주문 계획 1", "qty": 13}]}
             assert "삼성전자" not in page.text
+        svc.kv.save_settings(svc.settings().model_copy(update={"env": "mock"}))
+        svc.log_event("mock", Event("cycle", "장후 심의", payload={"scanned": 1, "signalled": 1, "candidates": 1, "buys": 1}), day=date(2026, 12, 4))
+        assert 'id="ap-funnel"' not in client.get("/").text  # 키움 계좌의 활동은 로그인 전에 보이지 않는다
+        assert views.landing_funnel(svc)["counts"] == [1, 1, 1, 0]  # 로그인한 관제에는 그대로 보인다
 
 
 # ── 내 종목 운용(바구니) ───────────────────────────────────────────────────────
@@ -641,7 +748,6 @@ def test_sleeve_plan_round_trip(ctx, user, monkeypatch):
 
     client, service, _ = ctx
     stocks = load_universe()[:16]
-    monkeypatch.setattr(sleeve_module, "load_universe", lambda: stocks)
     monkeypatch.setattr(sleeve_module, "universe_map", lambda: {s.code: s for s in stocks})
     assert user.post("/api/engine/refresh-data").status_code == 200
     assert client.get("/api/sleeves").json()["plan"] is None
@@ -814,7 +920,9 @@ def test_recording_a_deposit_needs_an_elevated_admin_and_is_audited(user):
     assert r.status_code == 200 and r.json()["amount"] == 150_000
     listed = user.client.get("/api/account/deposits").json()
     assert listed["total"] == 150_000 and listed["items"][0]["note"] == "12월 적립"
-    assert "deposit" in {a["action"] for a in user.client.get("/api/admin/users").json()["audit"]}
+    assert user.post("/api/account/deposits", {"amount": -50_000}).status_code == 200  # 계좌에서 뺀 돈
+    assert user.client.get("/api/account/deposits").json()["total"] == 100_000
+    assert {"deposit", "withdrawal"} <= {a["action"] for a in user.client.get("/api/admin/users").json()["audit"]}
 
 
 def test_saving_keys_of_another_account_queues_a_ledger_reopen(user, ctx):

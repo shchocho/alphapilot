@@ -155,6 +155,11 @@ class Market:
     def last_day(self) -> date:
         return self.calendar[-1]
 
+    @property
+    def stock_codes(self) -> list[str]:
+        """ETF를 뺀 종목 코드. 화면의 종목 수와 종목 발굴은 이것만 센다."""
+        return [c for c in self.stocks if c not in self.info or self.info[c].market != "ETF"]
+
     def prices_on(self, day: date) -> dict[str, float]:
         """그날(또는 그 이전 마지막 거래일) 종가."""
         out: dict[str, float] = {}
@@ -191,22 +196,26 @@ def build_market(
     cal_index = pd.DatetimeIndex(calendar_np)
 
     rs_pct: dict[str, np.ndarray] = {}
-    if stocks:
-        raw = _wide(stocks, "rs_raw", cal_index)
+    # 순위와 시장 폭은 종목끼리만 견준다. ETF는 값(가격·평균선)만 쓴다
+    ranked_codes = {code: feat for code, feat in stocks.items() if code not in info or info[code].market != "ETF"}
+    for code in stocks.keys() - ranked_codes.keys():
+        stocks[code].f["atr_pct_rank"] = np.full(len(stocks[code]), np.nan)
+    if ranked_codes:
+        raw = _wide(ranked_codes, "rs_raw", cal_index)
         ranked = raw.rank(axis=1, pct=True) * 100.0
-        for code, feat in stocks.items():
+        for code, feat in ranked_codes.items():
             rs_pct[code] = ranked[code].reindex(pd.DatetimeIndex(feat.dates)).to_numpy()
         # 변동성 순위(0~100): 과매도 반등 기법은 그날 변동성이 큰 쪽 절반에서만 고른다
-        atr_rank = _wide(stocks, "atr_pct", cal_index).rank(axis=1, pct=True) * 100.0
-        for code, feat in stocks.items():
+        atr_rank = _wide(ranked_codes, "atr_pct", cal_index).rank(axis=1, pct=True) * 100.0
+        for code, feat in ranked_codes.items():
             feat.f["atr_pct_rank"] = atr_rank[code].reindex(pd.DatetimeIndex(feat.dates)).to_numpy()
 
-        close = _wide(stocks, "close", cal_index)
-        sma20 = _wide(stocks, "sma20", cal_index)
-        sma50 = _wide(stocks, "sma50", cal_index)
-        sma200 = _wide(stocks, "sma200", cal_index)
-        lo252 = _wide(stocks, "lo252", cal_index)
-        roc20 = _wide(stocks, "roc20", cal_index)
+        close = _wide(ranked_codes, "close", cal_index)
+        sma20 = _wide(ranked_codes, "sma20", cal_index)
+        sma50 = _wide(ranked_codes, "sma50", cal_index)
+        sma200 = _wide(ranked_codes, "sma200", cal_index)
+        lo252 = _wide(ranked_codes, "lo252", cal_index)
+        roc20 = _wide(ranked_codes, "roc20", cal_index)
         valid = sma200.notna() & close.notna()
         counted = valid.sum(axis=1).to_numpy()
         above = ((close > sma200) & valid).sum(axis=1) / valid.sum(axis=1).replace(0, np.nan)

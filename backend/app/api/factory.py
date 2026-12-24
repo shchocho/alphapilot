@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api import views
@@ -69,6 +70,7 @@ from app.core.clock import now_kst
 from app.engine.core import EngineConfig
 from app.engine.scheduler import Scheduler
 from app.engine.service import EngineError, EngineService
+from app.engine.settings import FIELD_LABELS, EngineSettings, field_text
 from app.journal.ledger import row_to_dict
 from app.risk.limits import RiskLimits
 from app.sleeves.config import CODE_PATTERN, SLEEVE_ID_PATTERN
@@ -84,6 +86,8 @@ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 VIEWER_WRITE_PATHS = frozenset({
     "/api/auth/stepup", "/api/auth/logout-all", "/api/auth/password", "/api/auth/recovery-codes", "/api/auth/totp/reset", "/api/auth/totp/confirm",
 })
+# 올리면 사람 확인 없이 나가는 돈이 커지는 설정. 올릴 때만 인증 코드를 다시 받는다
+STEPUP_TO_RAISE = ("automation_level", "auto_max_order_value", "ai_daily_budget_usd", "etf_share")
 
 
 # 화면 파일의 콘텐츠 형식. 운영체제 설정(mimetypes)에 기대지 않는다: 윈도우는 .js를 text/plain으로 알려주기도 해서
@@ -94,6 +98,19 @@ STATIC_TYPES: dict[str, str] = {
     ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".ico": "image/x-icon",
     ".woff2": "font/woff2", ".woff": "font/woff",
 }
+
+
+def _invalid_text(error: dict[str, Any]) -> str:
+    """입력 오류를 화면에 보이는 이름과 한국어로 바꾼다. 영어 원문은 보내지 않는다."""
+    if error["type"] == "value_error":  # 우리가 적은 문장
+        return str(error["msg"]).removeprefix("Value error, ")
+    key = next((str(p) for p in reversed(error["loc"]) if str(p) in FIELD_LABELS), "")
+    if not key:
+        return "넣은 값을 저장할 수 없습니다. 숫자와 범위를 다시 확인하세요"
+    for bound, words in (("le", "이하로"), ("lt", "보다 작게"), ("ge", "이상으로"), ("gt", "보다 크게")):
+        if bound in (ctx := error.get("ctx") or {}):
+            return f"'{FIELD_LABELS[key]}'에 넣은 값이 범위를 벗어났습니다. {field_text(key, ctx[bound])} {words} 넣으세요"
+    return f"'{FIELD_LABELS[key]}'에 넣은 값을 저장할 수 없습니다. 다시 확인하세요"
 
 
 def _error(status: int, code: str, message: str, **extra: Any) -> JSONResponse:
@@ -190,6 +207,7 @@ def create_app(
     app.state.service = svc
     app.state.auth = auth
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[*config.host_list, "testserver"] if not config.is_prod else config.host_list)
+    app.add_middleware(RequestBodyLimitMiddleware, max_body_size=MAX_BODY_BYTES)  # 길이를 알리지 않고 나눠 보내는 요청. 길이를 알린 것은 harden이 먼저 막는다
 
     @app.middleware("http")
     async def harden(request: Request, call_next):
@@ -211,18 +229,15 @@ def create_app(
 
     @app.exception_handler(EngineError)
     async def _engine_error(_: Request, exc: EngineError) -> JSONResponse:
-        return _error(409, "engine", str(exc))
+        return _error(409, exc.code, str(exc))
 
     @app.exception_handler(ValidationError)
     async def _validation_error(_: Request, exc: ValidationError) -> JSONResponse:
-        first = exc.errors()[0]
-        return _error(422, "invalid", f"값이 올바르지 않습니다: {'.'.join(str(p) for p in first['loc'])} — {first['msg']}")
+        return _error(422, "invalid", _invalid_text(exc.errors()[0]))
 
     @app.exception_handler(RequestValidationError)
     async def _request_invalid(_: Request, exc: RequestValidationError) -> JSONResponse:
-        first = exc.errors()[0] if exc.errors() else {"loc": (), "msg": "형식 오류"}
-        where = ".".join(str(p) for p in first["loc"] if p not in ("body", "query", "path"))
-        return _error(422, "invalid", f"값이 올바르지 않습니다{': ' + where if where else ''}")
+        return _error(422, "invalid", _invalid_text(exc.errors()[0]) if exc.errors() else "요청 형식이 올바르지 않습니다")
 
     @app.exception_handler(Exception)
     async def _unexpected(_: Request, exc: Exception) -> JSONResponse:
@@ -252,7 +267,16 @@ def create_app(
         ok = db_ok and scheduler_ok
         if not ok:
             response.status_code = 503
-        return {"ok": ok, "time": now.isoformat(timespec="seconds"), "checks": {"db": "ok" if db_ok else "error", "scheduler": scheduler_state}}
+        checks = {"db": "ok" if db_ok else "error", "scheduler": scheduler_state, "trading": svc.trading_health(now) if db_ok else "unknown"}
+        return {"ok": ok, "time": now.isoformat(timespec="seconds"), "checks": checks}
+
+    @public.get("/health/trading")
+    def health_trading(response: Response) -> dict[str, Any]:
+        """매매가 멈췄는지 밖에서 알 수 있게 한다. 이 결과로 서버를 다시 켜면 안 된다(다시 켜도 풀리지 않는다)."""
+        state = svc.trading_health(now_kst())
+        if state not in ("ok", "off"):
+            response.status_code = 503
+        return {"trading": state}
 
     @public.get("/auth/state")
     def auth_state(request: Request) -> dict[str, Any]:
@@ -426,7 +450,7 @@ def create_app(
 
     @api.post("/intents/{intent_id}/decide")
     def intent_decide(intent_id: Annotated[str, Path_(RECORD_ID)], body: DecideBody, request: Request) -> dict[str, Any]:
-        data = svc.decide_intent(intent_id, body.approve, body.note)
+        data = svc.decide_intent(intent_id, body.approve, body.note, accept_price=body.accept_price)
         audit(request, "intent_approved" if body.approve else "intent_rejected", {"intent": intent_id})
         return data
 
@@ -489,9 +513,9 @@ def create_app(
     @api.put("/settings/engine")
     def settings_engine(patch: dict[str, Any], request: Request, session: Authed) -> dict[str, Any]:
         current = svc.settings()
-        raising = int(patch.get("automation_level", current.automation_level)) > current.automation_level
-        if raising and not session.elevated:
-            raise AuthError(403, "stepup_required", "자동화 단계를 올리려면 인증 코드를 다시 입력해야 합니다")
+        preview = EngineSettings.model_validate({**current.model_dump(), **patch})
+        if any(getattr(preview, k) > getattr(current, k) for k in STEPUP_TO_RAISE) and not session.elevated:
+            raise AuthError(403, "stepup_required", "자동화 단계, 자동 한도, ETF 비중, AI 예산을 올리려면 인증 코드를 다시 입력해야 합니다")
         updated = svc.update_settings(patch)
         audit(request, "settings_engine", {"keys": sorted(patch)})
         return updated.model_dump()
@@ -508,9 +532,9 @@ def create_app(
 
     @api.post("/settings/env")
     def settings_env(body: EnvBody, request: Request, session: Authed) -> dict[str, Any]:
-        if body.env != "sim" and not session.elevated:
-            raise AuthError(403, "stepup_required", "모의투자·실전으로 바꾸려면 인증 코드를 다시 입력해야 합니다")
-        st = svc.switch_env(body.env, body.confirm)
+        if (body.env != "sim" or svc.settings().env != "sim") and not session.elevated:
+            raise AuthError(403, "stepup_required", "거래 환경을 바꾸려면 인증 코드를 다시 입력해야 합니다")
+        st = svc.switch_env(body.env, body.confirm, leave_holdings=body.leave_holdings)
         audit(request, "env_switch", {"env": st.env})
         return {"env": st.env}
 
@@ -576,9 +600,9 @@ def create_app(
 
     @api.post("/account/deposits")
     async def deposit_add(body: DepositBody, request: Request, _: AdminElevated) -> dict[str, Any]:
-        """계좌에 더 넣은 돈을 장부에 더한다. 운용 금액이 늘어나므로 관리자가 인증 코드를 다시 넣어야 한다."""
+        """계좌에 더 넣은 돈(음수면 뺀 돈)을 장부에 적는다. 운용 금액이 달라지므로 관리자가 인증 코드를 다시 넣어야 한다."""
         result = await svc.record_deposit(body.amount, body.note.strip(), actor=request.state.actor)
-        audit(request, "deposit", {"env": svc.settings().env, "amount": body.amount, "id": result["id"]})
+        audit(request, "deposit" if body.amount > 0 else "withdrawal", {"env": svc.settings().env, "amount": body.amount, "id": result["id"]})
         return result
 
     # 내 종목 운용(바구니). docs/sleeves.md
@@ -662,12 +686,12 @@ def create_app(
             raise EngineError("기법을 하나 이상 올바르게 골라야 합니다")
         st = svc.settings()
         cfg = EngineConfig(limits=svc.limits(), costs=st.cost_model(), enabled_techniques=tuple(k for k in ENTRY_KEYS if k in body.techniques),
-                           max_candidates=body.max_candidates)
+                           max_candidates=body.max_candidates, etf_share=st.etf_share)
         async with backtest_lock:
             result = await asyncio.to_thread(run_backtest, svc.market, svc.regimes, cfg, start=body.start, end=body.end, initial_cash=body.initial_cash)
         params = {**body.model_dump(mode="json"), "costs": {"commission_rate": st.commission_rate, "sell_tax_rate": st.sell_tax_rate,
                                                             "slippage_rate": st.slippage_rate},
-                  "limits": svc.limits().model_dump(), "universe": len(svc.market.stocks), "data_source": svc.provider.name,
+                  "limits": svc.limits().model_dump(), "etf_share": st.etf_share, "universe": len(svc.market.stock_codes), "data_source": svc.provider.name,
                   "decider": "rules"}
         run_id = uuid.uuid4().hex[:12]
         payload = result.to_dict()
@@ -714,7 +738,7 @@ def create_app(
             # 첫 화면 장면이 최신 장후 심의 수를 그리게 문서에 데이터로 넣는다. 실행되지 않는 JSON이라 CSP(script-src 'self')에 걸리지 않는다.
             html = index.read_text(encoding="utf-8")
             try:
-                funnel = views.landing_funnel(svc)
+                funnel = views.landing_funnel(svc) if svc.settings().env == "sim" else None  # 키움 계좌의 활동은 로그인 전에 보이지 않는다
             except Exception:  # 장부를 못 읽어도 화면은 열려야 한다(장면은 표본을 쓴다)
                 log.exception("첫 화면 심의 수를 읽지 못했습니다")
                 funnel = None

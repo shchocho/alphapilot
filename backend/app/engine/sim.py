@@ -3,7 +3,7 @@
 일봉(시·고·저·종)만으로 하루를 재현하므로 장중 순서를 알 수 없는 경우엔 **불리한 쪽**을 택한다.
 - 시가가 손절가 아래면 시가에 체결(갭 손실 반영)
 - 같은 날 손절과 익절이 모두 닿으면 손절 먼저
-- 돌파 진입한 날의 손절은 종가가 손절가 이하일 때만 종가에 체결(저가가 진입 전일 수 있으므로)
+- 돌파 진입한 날의 손절은 종가가 손절가 이하일 때만 종가에 체결(저가가 진입 전일 수 있으므로). 시가에 샀으면 저가로 본다
 - 매수는 호가단위 올림 + 슬리피지, 매도는 내림 − 슬리피지
 
 돌파형 매수는 그 주문을 장중에 정각 확인(EngineService.watch_breakouts)했으면 그 기록으로 판정한다:
@@ -22,6 +22,7 @@ from datetime import date
 from app.core.market_rules import CostModel, round_down_tick, round_up_tick
 from app.core.models import DayBar, Fill, Intent, Portfolio, Position
 from app.risk.exits import check_protective, stop_reason, trailed_stop
+from app.techniques.etf_trend import GAIN_TAX
 
 GAP_GUARD = 0.05  # 계획에 추격 한도가 없을 때: 시가가 예상가보다 5% 넘게 높으면 사지 않는다
 
@@ -38,6 +39,8 @@ def book_sell(portfolio: Portfolio, pos: Position, qty: int, price: int, day: da
     amount = price * qty
     fee, tax = costs.fees("sell", amount)
     cost_basis = pos.avg_price * qty
+    if pos.code in GAIN_TAX:  # ETF는 거래세가 없고, 국내 주식형이 아니면 이익에 배당소득세를 낸다
+        tax = int(max(0.0, amount - fee - cost_basis) * GAIN_TAX[pos.code])
     pnl = int(round(amount - fee - tax - cost_basis))
     # 보유 거래일: 산 날 판 경우 0, 다음 거래일에 팔면 1. days_held는 산 다음 날부터 장 마감마다 1씩 늘므로 파는 날 몫을 더한다.
     hold_days = pos.days_held + (1 if day > pos.opened_on else 0)
@@ -77,8 +80,8 @@ def book_buy(portfolio: Portfolio, intent: Intent, qty: int, price: int, day: da
 
 
 def _sell(portfolio: Portfolio, pos: Position, raw_price: float, day: date, reason: str, costs: CostModel,
-          intent_id: str | None = None) -> Fill:
-    return book_sell(portfolio, pos, pos.qty, costs.sell_fill_price(raw_price), day, reason, costs, intent_id)
+          intent_id: str | None = None, qty: int | None = None) -> Fill:
+    return book_sell(portfolio, pos, qty or pos.qty, costs.sell_fill_price(raw_price), day, reason, costs, intent_id)
 
 
 def _buy(portfolio: Portfolio, intent: Intent, raw_price: float, day: date, reason: str, costs: CostModel,
@@ -91,6 +94,19 @@ def _buy(portfolio: Portfolio, intent: Intent, raw_price: float, day: date, reas
     if qty < 1:
         return None, "현금이 모자랍니다"
     return book_buy(portfolio, intent, qty, price, day, reason, costs, stop), ""
+
+
+def sell_qty(intent: Intent, pos: Position) -> int:
+    """매도 계획으로 팔 수량. 비중만 맞추는 계획이면 계획 수량, 아니면 보유 전부."""
+    return min(intent.qty, pos.qty) if intent.resize else pos.qty
+
+
+def hold_conflict(intent: Intent, portfolio: Portfolio) -> str:
+    """보유 상태 때문에 살 수 없는 매수 계획이면 그 이유. 살 수 있으면 빈 글."""
+    held = intent.code in portfolio.positions
+    if held and not intent.resize:
+        return "이미 보유 중입니다"
+    return "그사이 팔려서 비중을 맞추지 않습니다" if intent.resize and not held else ""
 
 
 def breakout_levels(intent: Intent, day_open: float) -> tuple[int, int, int | None]:
@@ -107,6 +123,7 @@ def execute_day(day: date, portfolio: Portfolio, intents: list[Intent], bars: di
     approved = [it for it in intents if it.status == "approved" and it.trade_date == day]
     bought_today: set[str] = set()
     triggered_today: set[str] = set()
+    opened_today: set[str] = set()  # 돌파 기준가 위에서 시작해 시가에 산 종목
 
     def skip(intent: Intent, why: str) -> None:
         intent.status = "skipped"
@@ -131,7 +148,7 @@ def execute_day(day: date, portfolio: Portfolio, intents: list[Intent], bars: di
             skip(intent, "거래가 없는 날입니다")
         else:
             reason = intent.source if intent.source in ("rule_exit", "liquidate", "manual") else "committee_sell"
-            result.fills.append(_sell(portfolio, pos, bar.open, day, reason, costs, intent.id))
+            result.fills.append(_sell(portfolio, pos, bar.open, day, reason, costs, intent.id, sell_qty(intent, pos)))
             intent.status = "filled"
 
     # 2) 시가 매수
@@ -142,8 +159,8 @@ def execute_day(day: date, portfolio: Portfolio, intents: list[Intent], bars: di
         if bar is None or bar.volume <= 0:
             skip(intent, "거래가 없는 날입니다")
             continue
-        if intent.code in portfolio.positions:
-            skip(intent, "이미 보유 중입니다")
+        if conflict := hold_conflict(intent, portfolio):
+            skip(intent, conflict)
             continue
         limit = intent.chase_limit if intent.chase_limit is not None else intent.est_price * (1 + GAP_GUARD)
         if limit and bar.open > limit:
@@ -213,11 +230,15 @@ def execute_day(day: date, portfolio: Portfolio, intents: list[Intent], bars: di
                 continue
             # 확인은 했는데 15분 뒤 현재가를 못 받았으면(장 막판 확인·시세 오류) 종가에 산 것으로 본다
             raw = intent.fill_price if intent.fill_price is not None else bar.close
+            if chase is not None and raw > chase:
+                skip(intent, f"확인 15분 뒤 {raw:,.0f}원이 추격 한도 {chase:,.0f}원을 넘었습니다")
+                continue
         elif bar.open >= trigger:
             if chase is not None and bar.open > chase:
                 skip(intent, f"시가 {bar.open:,.0f}원이 추격 한도 {chase:,.0f}원을 넘었습니다")
                 continue
             raw = bar.open
+            opened_today.add(intent.code)
         elif bar.high >= trigger:
             raw = float(trigger)
         else:
@@ -231,11 +252,13 @@ def execute_day(day: date, portfolio: Portfolio, intents: list[Intent], bars: di
         result.fills.append(fill)
         triggered_today.add(intent.code)
 
-    # 5) 돌파 진입한 날의 손절: 종가가 손절가 이하일 때만
+    # 5) 돌파 진입한 날의 손절: 종가가 손절가 이하일 때만. 시가에 샀으면 저가가 반드시 매수 뒤라 저가로 본다
     for code in triggered_today:
         pos = portfolio.positions.get(code)
         bar = bars.get(code)
-        if pos is not None and bar is not None and bar.close <= pos.stop:
+        if pos is not None and bar is not None and code in opened_today and bar.low <= pos.stop:
+            result.fills.append(_sell(portfolio, pos, float(pos.stop), day, stop_reason(pos), costs))
+        elif pos is not None and bar is not None and bar.close <= pos.stop:
             result.fills.append(_sell(portfolio, pos, bar.close, day, stop_reason(pos), costs))
     for code in limit_today:
         pos = portfolio.positions.get(code)

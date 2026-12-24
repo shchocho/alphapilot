@@ -34,8 +34,8 @@ from app.indicators.features import Features, Market
 from app.regime.regime import RegimeState
 from app.risk.breakers import BreakerState, evaluate_breakers
 from app.risk.gate import GateContext, GateResult, gate_buy, gate_sell
-from app.risk.limits import RiskLimits
-from app.techniques import accumulate, momentum, oversold, registry
+from app.risk.limits import CONVICTION_MULTIPLIER, RiskLimits
+from app.techniques import accumulate, etf_trend, momentum, oversold, registry
 from app.techniques.params import DEFAULT_PARAMS, TechniqueParams
 
 REVIEW_BLEND_BELOW = 0.15  # 보유 종목: 좌석 종합이 이 값보다 낮으면 재심의
@@ -53,6 +53,7 @@ class EngineConfig:
     enabled_techniques: tuple[str, ...] = registry.DEFAULT_ENTRY_KEYS
     max_candidates: int = 8
     review_holdings: bool = True
+    etf_share: float = 0.0  # ETF 추세 분산이 쓰는 몫(0~1). 나머지를 종목 기법이 쓴다. ETF 일봉이 없으면 쓰지 않는다
 
 
 @dataclass(slots=True)
@@ -111,6 +112,9 @@ class CycleDraft:
     precheck_blocked: list[tuple[StockInfo, str, str]]  # 게이트 사전 점검에서 막힌 종목 (종목, 기법, 사유)
     scanned: int = 0
     signalled: int = 0
+    etf_share: float = 0.0  # 이날 실제로 ETF 몫으로 떼어 둔 비율
+    etf_orders: list[Intent] = field(default_factory=list)
+    etf_events: list[Event] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -254,6 +258,16 @@ class _Pending:
         self.by_sector[info.sector] = self.by_sector.get(info.sector, 0.0) + gate.order_value
 
 
+def _affordable(plan: EntryPlan | None, equity: float, breaker: BreakerState, limits: RiskLimits) -> bool:
+    """한 주라도 한도 안에서 살 수 있는지(가장 높은 확신 기준). 못 사는 후보가 심의 자리를 채워 살 수 있는 후보를 밀어내지 않게 먼저 거른다."""
+    if plan is None or breaker.size_multiplier <= 0:
+        return True  # 크기가 0인 날은 게이트가 까닭을 적는다
+    risk = plan.risk_per_trade_pct if plan.risk_per_trade_pct is not None else limits.risk_per_trade_pct
+    top = max(CONVICTION_MULTIPLIER.values())
+    return (plan.reference_price <= equity * min(limits.max_position_pct, limits.max_order_value_pct)
+            and plan.reference_price - plan.stop <= equity * risk * top * breaker.size_multiplier)
+
+
 def _portfolio_note(portfolio: Portfolio, prices: dict[str, float], equity: float, info: StockInfo, limits: RiskLimits) -> dict[str, Any]:
     sector_value = sum(p.qty * prices.get(c, p.avg_price) for c, p in portfolio.positions.items() if p.sector == info.sector)
     return {
@@ -262,6 +276,29 @@ def _portfolio_note(portfolio: Portfolio, prices: dict[str, float], equity: floa
         "같은 업종 비중(%)": round(sector_value / equity * 100, 1) if equity > 0 else 0,
         "종목당 한도(%)": round(limits.max_position_pct * 100),
     }
+
+
+def _etf_core(day: date, next_day: date, market: Market, portfolio: Portfolio, prices: dict[str, float], equity: float, cfg: EngineConfig,
+              breaker: BreakerState, pending_codes: frozenset[str], gap: str) -> tuple[list[Intent], list[Event], float]:
+    """ETF 추세 분산의 다음 거래일 주문. 반환: (주문 계획, 원장 줄, 떼어 둔 몫). 낙폭에 따른 주문 크기 축소는 종목 기법에만 쓴다.
+
+    gap: 순위를 다 매길 수 없는 까닭(일봉을 받지 못한 ETF). 있으면 새로 사지 않고, 몫은 비워 둔다.
+    """
+    blocked = (breaker.reasons[0] if breaker.reasons else "손실 한도에 닿았습니다") if breaker.new_buys_blocked else ""
+    orders, table, fresh = etf_trend.orders(day, next_day, market, portfolio, prices, equity, cfg.etf_share, buys_blocked=blocked or gap, pending_codes=pending_codes)
+    events = [Event("breaker", f"{etf_trend.NAME}은 새로 사지 않습니다: {gap}. 다음 장 마감 뒤에 다시 받습니다")] if gap else []
+    if not table and not any(p.technique == etf_trend.ETF_KEY for p in portfolio.positions.values()):
+        return orders, events, cfg.etf_share if gap else 0.0  # ETF를 쓰지 않으면 계좌 전부를 종목 기법이 쓴다
+    if fresh and cfg.etf_share > 0:
+        picked = " · ".join(s.name for s in sorted((s for s in table if s.rank), key=lambda s: s.rank or 0))
+        events.append(Event("decision", f"{etf_trend.NAME} 월말 점검: {picked or '오르는 ETF가 없어 모두 현금으로 둡니다'}",
+                            payload={"etfs": [{"code": s.code, "name": s.name, "rank": s.rank, "above": round(s.above, 4), "momentum": round(s.momentum, 4)} for s in table]}))
+    for it in orders:
+        events.append(Event("intent", f"{etf_trend.NAME} · 다음 거래일 시가 {'매수' if it.side == 'buy' else '매도'} 계획 · {it.reason}",
+                            it.code, it.name, it.chain_id, qty=it.qty, amount=int(it.qty * it.est_price)))
+    if blocked and fresh:
+        events.append(Event("breaker", f"{etf_trend.NAME}도 쉽니다: {blocked}"))
+    return orders, events, cfg.etf_share
 
 
 def prepare_cycle(
@@ -277,6 +314,7 @@ def prepare_cycle(
     prefilter: EntryPrefilter | None = None,
     pending_codes: frozenset[str] = frozenset(),
     data_complete: bool = True,
+    etf_gap: str = "",
     previous_day: date | None = None,
     orders_today: int = 0,
 ) -> CycleDraft:
@@ -284,6 +322,11 @@ def prepare_cycle(
     equity = portfolio.equity(prices)
     breaker = evaluate_breakers(equity_history, day, equity, max(portfolio.peak_equity, equity), recent_exits, cfg.limits,
                                 data_complete=data_complete, previous_trading_day=previous_day, holding=bool(portfolio.positions))
+
+    # ETF 몫과 종목 몫을 나눈다. 손실 한도(breaker)는 계좌 전체로 재고, 여기부터 아래는 종목 몫만 본다
+    etf_orders, etf_events, share = _etf_core(day, next_day, market, portfolio, prices, equity, cfg, breaker, pending_codes, etf_gap)
+    account_equity = equity
+    portfolio, equity = etf_trend.stock_book(portfolio, prices, equity, share)
 
     # 보유 종목 점검
     holdings: list[Holding] = []
@@ -321,8 +364,8 @@ def prepare_cycle(
     own_found: list[tuple[float, StockInfo, int, dict[str, TechniqueResult], TechniqueResult]] = []
     closed = not regime.allow_new_buys
     skipped: list[tuple[float, StockInfo, str, str]] = []  # 국면이 막은 날 후보로 내지 않은 신호 (점수, 종목, 기법, 사유)
-    for code, feat in market.stocks.items():
-        if code in portfolio.positions or code in pending_codes:
+    for code, feat in market.stocks.items() if equity > 0 else ():  # ETF 몫이 100%면 종목에 쓸 돈이 없다
+        if code in portfolio.positions or code in pending_codes or market.info[code].market == "ETF":
             continue
         i = feat.index_of(day)
         if i is None:
@@ -345,7 +388,7 @@ def prepare_cycle(
         if primary is not None:
             seats = build_seats(market, code, i, results, regime)
             if closed and (score := blend(seats)) < 0:
-                skipped.append((primary.score, market.info[code], primary.name, f"국면이 막힌 날은 좌석 평균 0 이상만 삽니다 (지금 {score:+.2f})"))
+                skipped.append((primary.score, market.info[code], primary.name, f"시장이 약한 날은 위원 의견 평균이 0 이상이어야 삽니다 (지금 {score:+.2f})"))
                 primary = None
             else:
                 rank = 0.6 * primary.score + 0.4 * (blend(seats) + 1.0) * 50.0
@@ -353,6 +396,8 @@ def prepare_cycle(
         if primary is None and (mine := registry.best_plan(results, own_keys)) is not None:
             own_found.append((mine.score, market.info[code], i, results, mine))
     found.sort(key=lambda row: (-row[0], row[1].code))
+    too_big = [row for row in found if not _affordable(row[4].plan, equity, breaker, cfg.limits)]
+    found = [row for row in found if _affordable(row[4].plan, equity, breaker, cfg.limits)]
     chosen = found[: cfg.max_candidates]
     if own_found:
         own_found.sort(key=lambda row: (-row[0], row[1].code))
@@ -378,15 +423,15 @@ def prepare_cycle(
         value20 = float(feat.f["value20"][i])
         gate_ctx = _gate_context(portfolio, prices, equity, regime, breaker, cfg, value20, pending, orders_today)
         max_qty: dict[str, int] = {}
-        first_block = ""
+        why = ""
         for conviction in ("low", "medium", "high", "very_high"):
             probe = Decision(info.code, info.name, "entry", "BUY", conviction)  # type: ignore[arg-type]
             gate = gate_buy(probe, plan, info, gate_ctx, cfg.limits)
             max_qty[conviction] = gate.qty
-            if not gate.approved and not first_block:
-                first_block = next((s.detail for s in gate.steps if s.outcome == "block"), "수량 0")
+            if not gate.approved:  # 모두 막히면 확신이 가장 높을 때도 남는 까닭을 적는다
+                why = next((s.detail for s in gate.steps if s.outcome == "block"), "수량 0")
         if max(max_qty.values()) < 1:
-            blocked.append((info, primary.name, first_block))
+            blocked.append((info, primary.name, why))
             continue
         close = float(feat.close[i])
         context = EntryContext(info=info, as_of=day, close=close, techniques=results, primary=primary, seats=seats, regime=regime,
@@ -396,17 +441,19 @@ def prepare_cycle(
     # 기록이 넘치지 않게 점수 높은 것만 남긴다(하락장에는 하루 80종목도 걸린다)
     skipped.sort(key=lambda row: (-row[0], row[1].code))
     blocked += [(info, name, why) for _, info, name, why in skipped[: cfg.max_candidates]]
+    blocked += [(info, primary.name, f"한 주({primary.plan.reference_price:,.0f}원)만 사도 종목당 비중이나 거래당 위험 한도를 넘습니다")
+                for _, info, _, _, primary, _ in too_big[: cfg.max_candidates] if primary.plan is not None]
     ranked_out = [(info, primary.name, primary.score) for _, info, _, _, primary, _ in found[cfg.max_candidates :]]
-    return CycleDraft(day=day, next_day=next_day, regime=regime, breaker=breaker, equity=equity, prices=prices,
+    return CycleDraft(day=day, next_day=next_day, regime=regime, breaker=breaker, equity=account_equity, prices=prices,
                       candidates=candidates, holdings=holdings, ranked_out=ranked_out, precheck_blocked=blocked,
-                      scanned=scanned, signalled=signalled)
+                      scanned=scanned, signalled=signalled, etf_share=share, etf_orders=etf_orders, etf_events=etf_events)
 
 
 def rules_entry(cand: Candidate) -> Decision:
     """규칙 위원회의 신규 매수 결론. 국면과 따로 움직이는 기법은 좌석 투표 없이 기법 신호로 정한다."""
     if cand.primary.key in registry.OWN_BUDGET:
         return rules_committee.decide_regime_free_entry(
-            cand.info.code, cand.info.name, cand.seats, cand.primary.name, note="좌석을 보지 않고 자기 예산 안에서만",
+            cand.info.code, cand.info.name, cand.seats, cand.primary.name, note="위원 의견을 보지 않고 자기 예산 안에서만",
             invalidation="코스피가 1년 고점 근처로 회복하면 다음 날 시가 청산, 그때까지 보유(비상 손절만)")
     if cand.primary.key in registry.REGIME_FREE:
         return rules_committee.decide_regime_free_entry(cand.info.code, cand.info.name, cand.seats, cand.primary.name)
@@ -444,7 +491,7 @@ def _branch_event(ev: list[Event], transcript: dict | None, info: StockInfo, cha
 
 
 def _votes_text(votes: dict[str, int]) -> str:
-    return f"좌석 강세 {votes.get('bullish', 0)} · 약세 {votes.get('bearish', 0)} · 중립 {votes.get('neutral', 0)}"
+    return f"위원 의견 긍정 {votes.get('bullish', 0)} · 부정 {votes.get('bearish', 0)} · 중립 {votes.get('neutral', 0)}"
 
 
 def finalize_cycle(
@@ -461,6 +508,9 @@ def finalize_cycle(
     ev = result.events
     if draft.breaker.reasons:
         ev.append(Event("breaker", " / ".join(draft.breaker.reasons), payload=draft.breaker.to_dict()))
+    result.intents.extend(draft.etf_orders)
+    ev.extend(draft.etf_events)
+    portfolio, equity = etf_trend.stock_book(portfolio, draft.prices, draft.equity, draft.etf_share)  # 여기부터는 종목 몫만 본다
 
     # 보유 종목: 청산 규칙(자동) → 위원회 매도 판단
     for h in draft.holdings:
@@ -519,7 +569,7 @@ def finalize_cycle(
             ev.append(Event("decision", f"매수 보류 · {cand.primary.name} · {_votes_text(decision.votes)} · {decision.thesis}",
                             cand.info.code, cand.info.name, cand.chain_id))
             continue
-        gate_ctx = _gate_context(portfolio, draft.prices, draft.equity, draft.regime, draft.breaker, cfg, cand.avg_value20, pending,
+        gate_ctx = _gate_context(portfolio, draft.prices, equity, draft.regime, draft.breaker, cfg, cand.avg_value20, pending,
                                  orders_today + buy_count)
         gate = gate_buy(decision, cand.plan, cand.info, gate_ctx, cfg.limits)
         record.gate = gate
@@ -546,9 +596,12 @@ def finalize_cycle(
 
     buys = sum(1 for it in result.intents if it.side == "buy")
     sells = sum(1 for it in result.intents if it.side == "sell")
+    etf_buys = sum(1 for it in draft.etf_orders if it.side == "buy")
+    etf_note = f" · ETF 매수안 {etf_buys} · ETF 매도안 {len(draft.etf_orders) - etf_buys}" if draft.etf_orders else ""
     ev.append(Event(
         "cycle",
-        f"장후 심의 · 신호 {draft.signalled}종목 → 심의 {len(draft.candidates)} → 매수안 {buys} · 매도안 {sells} · 국면 {draft.regime.label}",
+        f"장후 심의 · 신호 {draft.signalled}종목 → 심의 {len(draft.candidates)} → 매수안 {buys - etf_buys} · "
+        f"매도안 {sells - len(draft.etf_orders) + etf_buys}{etf_note} · 국면 {draft.regime.label}",
         payload={"scanned": draft.scanned, "signalled": draft.signalled, "candidates": len(draft.candidates), "buys": buys,
                  "sells": sells, "regime": draft.regime.label, "regime_score": round(draft.regime.score),
                  "exposure_cap": round(draft.regime.exposure_cap, 3)},

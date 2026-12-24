@@ -43,14 +43,14 @@ def entry_branch(seats: list[Signal], rules: Decision) -> str | None:
         return None  # 거부권·약세장 보류는 AI가 뒤집을 수 없으니 묻지 않는다
     score = blend(seats)
     if abs(score - BUY_THRESHOLD) <= BORDERLINE:
-        return f"좌석 종합 {score:+.2f}가 매수 기준 {BUY_THRESHOLD:+.2f} 바로 근처라 규칙만으로 가르기 어렵습니다"
+        return f"위원 의견 평균 {score:+.2f}가 매수 기준 {BUY_THRESHOLD:+.2f} 바로 근처라 규칙만으로 가르기 어렵습니다"
     if rules.action == "BUY":
         bearish = votes(seats)["bearish"]
         if bearish >= SPLIT_BEARISH:
-            return f"규칙은 매수지만 약세 좌석이 {bearish}개라 의견이 갈립니다"
+            return f"규칙은 매수지만 부정 의견도 {bearish}개라 의견이 갈립니다"
         risk = seat(seats, "risk")
         if risk is not None and not risk.abstained and risk.value < 0.0:
-            return f"규칙은 매수지만 리스크 좌석이 경고합니다({risk.summary})"
+            return f"규칙은 매수지만 리스크 위원이 경고합니다({risk.summary})"
     return None
 
 
@@ -58,7 +58,7 @@ def holding_branch(seats: list[Signal], rules: Decision, pnl_pct: float) -> str 
     """보유 종목을 Claude에게 물어볼 이유. 물어볼 분기가 아니면 None."""
     score = blend(seats)
     if abs(score - SELL_THRESHOLD) <= BORDERLINE:
-        return f"좌석 종합 {score:+.2f}가 매도 기준 {SELL_THRESHOLD:+.2f} 바로 근처라 규칙만으로 가르기 어렵습니다"
+        return f"위원 의견 평균 {score:+.2f}가 매도 기준 {SELL_THRESHOLD:+.2f} 바로 근처라 규칙만으로 가르기 어렵습니다"
     if rules.action == "HOLD" and pnl_pct <= LOSS_BRANCH:
         return f"평가손익 {pnl_pct * 100:+.1f}%로 손실 중인데 청산 규칙은 아직 충족되지 않았습니다"
     return None

@@ -8,7 +8,9 @@
 - 세션은 서버에 저장한다(쿠키에는 무작위 토큰만, DB에는 그 해시만). HttpOnly · Secure · SameSite=Strict.
 - 상태를 바꾸는 요청은 세션에 묶인 CSRF 토큰 헤더가 있어야 한다.
 - 위험한 동작(실전 전환, 한도 완화, 정지 해제)은 TOTP 재인증(step-up) 뒤 5분 동안만 허용한다.
-- 로그인 실패는 IP별·전체로 세어 잠시 막는다.
+- 로그인 실패는 IP별로 세어 잠시 막는다. 전체 합계로는 막지 않는다(남이 일부러 틀려서 주인을 못 들어오게 할 수 있다).
+  최초 등록과 초대 코드처럼 주소만 알면 누구나 해 볼 수 있는 곳은 전체 합계로도 막는다.
+- 비밀번호 검사는 한 번에 하나씩 한다. 검사 한 번에 메모리 64MB를 쓰므로 로그인 요청이 몰리면 작은 서버가 멈춘다.
 - 증권사 키는 DB에 암호화해 두고(화면으로 다시 내려보내지 않는다), 바꾸려면 재인증해야 한다.
 """
 
@@ -21,6 +23,7 @@ import json
 import logging
 import re
 import secrets
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -47,6 +50,7 @@ ELEVATION_WINDOW = timedelta(minutes=5)
 ATTEMPT_WINDOW = timedelta(minutes=15)
 MAX_FAILS_PER_IP = 5
 MAX_FAILS_GLOBAL = 20
+LOGIN_WAIT_SECONDS = 5  # 앞사람의 비밀번호 검사가 끝나기를 기다리는 시간
 MIN_PASSWORD_LENGTH = 12
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,31}$")
 RECOVERY_CODE_COUNT = 10
@@ -121,6 +125,7 @@ class Auth:
         self._config = config
         self._sf = session_factory
         self._fernet = Fernet(self._derive_key())
+        self._login_lock = threading.Lock()
 
     # ── 키 ─────────────────────────────────────────────────────────────────
 
@@ -167,7 +172,7 @@ class Auth:
 
     def begin_setup(self, username: str, password: str, setup_token: str, ip: str) -> dict[str, str]:
         """비밀번호를 저장하고 TOTP 비밀값을 만든다. TOTP 코드를 확인(confirm_setup)해야 등록이 끝난다."""
-        self._guard_rate(ip)
+        self._guard_rate(ip, everyone=True)
         if self.setup_state() == "done":
             raise AuthError(409, "already_setup", "이미 등록이 끝났습니다")
         try:
@@ -194,7 +199,7 @@ class Auth:
 
     def confirm_setup(self, code: str, ip: str) -> list[str]:
         """인증 앱 코드를 확인해 등록을 끝내고, 인증 앱 분실용 복구 코드를 한 번만 돌려준다."""
-        self._guard_rate(ip)
+        self._guard_rate(ip, everyone=True)
         if self.setup_state() == "done":
             raise AuthError(409, "no_pending_setup", "확인할 등록이 없습니다")
         with self._sf() as s, s.begin():
@@ -244,20 +249,29 @@ class Auth:
         with self._sf() as s, s.begin():
             self._record_attempt_in(s, ip, ok)
 
-    def _guard_rate(self, ip: str) -> None:
+    def _guard_rate(self, ip: str, *, everyone: bool = False) -> None:
         since = _iso(now_kst() - ATTEMPT_WINDOW)
         with self._sf() as s:
             by_ip = s.execute(select(func.count()).select_from(LoginAttemptRow).where(
                 LoginAttemptRow.ts >= since, LoginAttemptRow.ip == ip, LoginAttemptRow.ok.is_(False))).scalar_one()
             overall = s.execute(select(func.count()).select_from(LoginAttemptRow).where(
                 LoginAttemptRow.ts >= since, LoginAttemptRow.ok.is_(False))).scalar_one()
-        if by_ip >= MAX_FAILS_PER_IP or overall >= MAX_FAILS_GLOBAL:
+        if by_ip >= MAX_FAILS_PER_IP or (everyone and overall >= MAX_FAILS_GLOBAL):
             raise AuthError(429, "too_many_attempts", "시도가 너무 많습니다. 15분 뒤에 다시 해 주세요")
 
     # ── 로그인·세션 ─────────────────────────────────────────────────────────
 
     def login(self, username: str, password: str, code: str, ip: str, user_agent: str) -> tuple[str, SessionInfo]:
         """code는 인증 앱의 6자리 코드나 복구 코드. 복구 코드로 들어오면 인증 앱을 다시 연결할 수 있게 재인증된 세션을 준다."""
+        # 실패 횟수 확인부터 기록까지 한 번에 한 사람씩: 동시에 보낸 시도가 제한을 함께 통과하지 못한다
+        if not self._login_lock.acquire(timeout=LOGIN_WAIT_SECONDS):
+            raise AuthError(429, "too_many_attempts", "접속 요청이 몰렸습니다. 잠시 뒤에 다시 해 주세요")
+        try:
+            return self._login(username, password, code, ip, user_agent)
+        finally:
+            self._login_lock.release()
+
+    def _login(self, username: str, password: str, code: str, ip: str, user_agent: str) -> tuple[str, SessionInfo]:
         self._guard_rate(ip)
         generic = AuthError(401, "bad_credentials", "아이디, 비밀번호 또는 인증 코드가 맞지 않습니다")
         recovery = False
@@ -491,7 +505,7 @@ class Auth:
 
     def accept_invite(self, code: str, password: str, ip: str) -> dict[str, str]:
         """초대 코드로 비밀번호를 정하고 인증 앱 비밀값을 받는다. confirm_invite에서 코드를 확인해야 등록이 끝난다."""
-        self._guard_rate(ip)
+        self._guard_rate(ip, everyone=True)
         self._check_password(password)
         secret = pyotp.random_base32()
         with self._sf() as s, s.begin():
@@ -514,7 +528,7 @@ class Auth:
 
     def confirm_invite(self, code: str, totp: str, ip: str) -> dict[str, Any]:
         """인증 앱 코드를 확인해 등록을 끝낸다. 초대 코드는 이때 사라진다. 복구 코드를 한 번만 돌려준다."""
-        self._guard_rate(ip)
+        self._guard_rate(ip, everyone=True)
         with self._sf() as s, s.begin():
             try:
                 user: UserRow | None = self._invited(s, code)

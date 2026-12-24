@@ -1,9 +1,8 @@
 import numpy as np
 import pytest
 
-from app.core.market_rules import tick_size
+from app.core.market_rules import round_down_tick, round_up_tick, tick_size
 from app.indicators.features import Fundamentals
-from app.core.market_rules import round_down_tick, round_up_tick
 from app.techniques import accumulate, momentum, oversold, registry, trend, value
 from app.techniques.params import DEFAULT_PARAMS as P
 from tests.helpers import END, flat_bars, linear, make_bars, make_market, rising_index

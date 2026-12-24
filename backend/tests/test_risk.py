@@ -5,7 +5,7 @@ from pydantic import ValidationError
 
 from app.core.market_rules import CostModel
 from app.core.models import Decision, EntryPlan, Position, StockInfo
-from app.risk.breakers import DRAWDOWN_COOLOFF_DAYS, BreakerState, evaluate_breakers
+from app.risk.breakers import DRAWDOWN_COOLOFF_DAYS, ETF_EXIT, BreakerState, evaluate_breakers
 from app.risk.exits import check_protective, check_quote, stop_reason, trailed_stop
 from app.risk.gate import GateContext, gate_buy, gate_sell
 from app.risk.limits import RiskLimits
@@ -231,7 +231,7 @@ def test_daily_loss_limit_blocks_new_buys():
     state = evaluate_breakers([(MON, 100.0)], TUE, 97.9, 100.0, [], LIMITS)
     assert state.new_buys_blocked
     assert state.daily_pct == pytest.approx(-0.021)
-    assert "일 손실" in state.reasons[0]
+    assert state.reasons == ["하루 손실 2.1%가 한도 2%에 닿아 새로 사지 않습니다"]
 
 
 def test_weekly_loss_uses_last_equity_before_this_week():
@@ -247,7 +247,7 @@ def test_monthly_loss_uses_last_equity_before_this_month():
     assert not evaluate_breakers(history, WED, 92.3, 100.0, [], loose).new_buys_blocked
     state = evaluate_breakers(history, WED, 91.9, 100.0, [], RiskLimits(weekly_loss_limit_pct=0.08, drawdown_reduce_pct=0.3, drawdown_half_pct=0.4, drawdown_block_pct=0.5, drawdown_halt_pct=0.6))
     assert state.monthly_pct == pytest.approx(-0.081)
-    assert any("월 손실" in r for r in state.reasons)
+    assert any("한 달 손실" in r for r in state.reasons)
 
 
 @pytest.mark.parametrize(
@@ -291,6 +291,16 @@ def test_drawdown_stop_stays_while_holding_or_before_the_cooloff_ends():
     )
     for state in states:
         assert state.new_buys_blocked and not state.rebase_peak
+
+
+def test_an_etf_sale_between_two_stop_outs_does_not_hide_the_streak():
+    exits = [(MON, "stop", -30_000.0), (TUE, ETF_EXIT, 20_000.0), (TUE, "stop", -10_000.0)]
+    assert evaluate_breakers([(MON, 100.0)], TUE, 100.0, 100.0, exits, LIMITS).new_buys_blocked
+    # 다 판 날을 셀 때는 ETF를 판 날도 센다
+    history, today = flat_after_exit(DRAWDOWN_COOLOFF_DAYS, 84.0)
+    exits = [(EXIT_DAY - timedelta(days=30), "stop", -500.0), (EXIT_DAY, ETF_EXIT, -500.0)]
+    assert evaluate_breakers(history, today, 84.0, 100.0, exits, LIMITS, holding=False).rebase_peak
+    assert not evaluate_breakers(history[:-1], today - timedelta(days=1), 84.0, 100.0, exits, LIMITS, holding=False).rebase_peak
 
 
 def test_two_stop_outs_in_a_row_pause_new_buys_for_a_day():
@@ -455,7 +465,8 @@ def test_positions_of_an_own_budget_technique_do_not_take_slots_or_heat_from_oth
     one_slot = LIMITS.model_copy(update={"max_positions": 1})
     shared = ctx(positions={"000002": mine}, prices=prices)
     assert gate_buy(decision(), plan(), INFO, shared, one_slot).blocked_by == ["max_positions"]
-    assert gate_buy(decision(), plan(), INFO, shared, LIMITS).blocked_by == ["zero_qty"]  # 열린 위험 한도
+    full = gate_buy(decision(), plan(), INFO, shared, LIMITS)
+    assert full.blocked_by == ["zero_qty"] and "손절 시 총손실 상한 6%" in full.summary()  # 수량을 0으로 만든 한도를 함께 적는다
     separate = ctx(positions={"000002": mine}, prices=prices, own_book=frozenset({"000002"}))
     result = gate_buy(decision(), plan(), INFO, separate, one_slot)
     assert result.approved and result.qty == result.base_qty == 166

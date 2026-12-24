@@ -123,6 +123,7 @@ class KiwoomClient:
         self._token: Token | None = None
         self._token_lock = asyncio.Lock()
         self.last_success: datetime | None = None
+        self.auth_error = ""  # 키움이 이 키를 거부한 까닭. 요청이 한 번이라도 성공하면 지운다
 
     @property
     def configured(self) -> bool:
@@ -155,13 +156,18 @@ class KiwoomClient:
         try:
             resp = await self._http.post("/oauth2/token", json=payload, headers=JSON_HEADERS)
         except httpx.HTTPError as exc:
-            raise KiwoomError(f"토큰 발급 요청 실패: {type(exc).__name__}", api_id="au10001") from exc
+            raise KiwoomError("키움에 연결하지 못했습니다(접속 토큰 요청)", api_id="au10001") from exc
         body = _json(resp)
         code = parsing.return_code(body)
         if resp.status_code != 200 or code != 0 or not body.get("token"):
             message = parsing.return_message(body) or f"HTTP {resp.status_code}"
-            raise classify(parsing.detail_code(message) or code, message, api_id="au10001", http_status=resp.status_code)
+            raise self._noted(classify(parsing.detail_code(message) or code, message, api_id="au10001", http_status=resp.status_code))
         return Token(value=str(body["token"]), expires_at=parsing.parse_expiry(str(body["expires_dt"])))
+
+    def _noted(self, error: KiwoomError) -> KiwoomError:
+        if isinstance(error, KiwoomAuthError):
+            self.auth_error = f"{error}{' ' + error.hint if error.hint else ''}"
+        return error
 
     async def revoke(self) -> None:
         if not self._token:
@@ -214,7 +220,7 @@ class KiwoomClient:
                 effective = 1700
 
             if resp.status_code == 200 and code == 0:
-                self.last_success = self._now()
+                self.last_success, self.auth_error = self._now(), ""
                 return KiwoomResponse(payload, resp.headers.get("cont-yn") == "Y", resp.headers.get("next-key", ""))
 
             error = classify(effective, message or f"HTTP {resp.status_code}", api_id=api_id, http_status=resp.status_code)
@@ -234,7 +240,7 @@ class KiwoomClient:
                 auth_retried = True
                 await self.token(force=True)
                 continue
-            raise error
+            raise self._noted(error)
 
     async def paginate(
         self, api_id: str, path: str, body: dict[str, Any], list_key: str, *, max_pages: int = 20

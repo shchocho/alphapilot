@@ -93,6 +93,12 @@ def test_listed_2026_holidays_are_closed():
     assert not clock.is_trading_day(date(2026, 12, 31))  # 연말 휴장
 
 
+def test_2027_holidays_include_substitute_days():
+    assert clock.next_trading_day(date(2027, 2, 5)) == date(2027, 2, 10)  # 설날(2/7 일요일) 연휴와 대체공휴일
+    assert clock.next_trading_day(date(2027, 12, 24)) == date(2027, 12, 28)  # 성탄절(토) 대체공휴일
+    assert clock.next_trading_day(date(2026, 12, 30)) == date(2027, 1, 4)
+
+
 def test_next_trading_day_skips_weekend_and_holidays():
     assert clock.next_trading_day(date(2026, 11, 13)) == date(2026, 11, 16)
     assert clock.next_trading_day(date(2026, 12, 30)) == date(2027, 1, 4)

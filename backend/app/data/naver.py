@@ -59,7 +59,7 @@ class NaverProvider:
             except httpx.HTTPError as exc:
                 last_error = exc
                 time.sleep(0.5 * (attempt + 1))
-        raise DataProviderError(f"일봉을 받지 못했습니다: {code} ({last_error})")
+        raise DataProviderError(f"네이버에서 {code} 일봉을 받지 못했습니다") from last_error
 
     def daily_bars(self, code: str, count: int) -> pd.DataFrame:
         return self.fetch(code, count)[1]

@@ -46,6 +46,9 @@ def _base_before(history: list[tuple[date, float]], today: date, same_period) ->
     return base
 
 
+ETF_EXIT = "etf_trend"  # ETF를 판 기록의 사유. 손절이 이어졌는지 볼 때는 건너뛰고, 다 판 날을 셀 때는 센다
+
+
 def evaluate_breakers(
     history: list[tuple[date, float]],
     today: date,
@@ -65,7 +68,7 @@ def evaluate_breakers(
     state = BreakerState()
     if not data_complete:
         state.new_buys_blocked = True
-        state.reasons.append("데이터가 불완전해 신규 매수를 막았습니다")
+        state.reasons.append("일봉이 덜 들어와 새로 사지 않습니다")
 
     past = [(d, e) for d, e in history if d < today]
     if past and past[-1][1] > 0:
@@ -81,13 +84,13 @@ def evaluate_breakers(
         state.drawdown_pct = min(0.0, equity / peak_equity - 1)
 
     for label, value, limit in (
-        ("일", state.daily_pct, limits.daily_loss_limit_pct),
-        ("주", state.weekly_pct, limits.weekly_loss_limit_pct),
-        ("월", state.monthly_pct, limits.monthly_loss_limit_pct),
+        ("하루", state.daily_pct, limits.daily_loss_limit_pct),
+        ("한 주", state.weekly_pct, limits.weekly_loss_limit_pct),
+        ("한 달", state.monthly_pct, limits.monthly_loss_limit_pct),
     ):
         if value <= -limit:
             state.new_buys_blocked = True
-            state.reasons.append(f"{label} 손실 {value * 100:.1f}%가 한도 −{limit * 100:.0f}%에 닿았습니다")
+            state.reasons.append(f"{label} 손실 {-value * 100:.1f}%가 한도 {limit * 100:g}%에 닿아 새로 사지 않습니다")
 
     dd = -state.drawdown_pct
     if dd >= limits.drawdown_block_pct and not holding and recent_exit_reasons:
@@ -115,7 +118,7 @@ def evaluate_breakers(
         state.reasons.append(f"고점 대비 −{dd * 100:.1f}%: 주문 크기를 75%로 줄입니다")
 
     n = limits.consecutive_stops_pause
-    tail = recent_exit_reasons[-n:]
+    tail = [e for e in recent_exit_reasons if e[1] != ETF_EXIT][-n:]
     if len(tail) == n and all(reason in ("stop", "trail_stop") and pnl < 0 for _, reason, pnl in tail):
         last_day = tail[-1][0]
         if last_day == today or (previous_trading_day is not None and last_day == previous_trading_day):

@@ -41,8 +41,9 @@ def metas(p: TechniqueParams = DEFAULT_PARAMS) -> tuple[TechniqueMeta, ...]:
         TechniqueMeta(
             trend.VCP_KEY, "VCP 돌파", "Mark Minervini", "entry",
             "수축이 점점 얕아지고 거래량이 마른 뒤, 마지막 고점을 넘는 순간",
-            ("수축 2회 이상", f"첫 수축 ≥ {p.vcp.min_first_depth * 100:.0f}%", f"다음 수축 ≤ 이전 × {p.vcp.max_depth_ratio:.2f}",
-             f"거래량 건조 ≤ {p.vcp.max_dryup:.2f}", "피벗 돌파 시 진입", f"위험 ≤ {p.vcp.max_risk * 100:.0f}%", "목표 2R"),
+            ("눌림이 2번 이상", f"첫 눌림은 {p.vcp.min_first_depth * 100:.0f}% 이상", f"다음 눌림은 앞 눌림의 {p.vcp.max_depth_ratio:g}배 이하",
+             f"거래량이 평소의 {p.vcp.max_dryup:g}배 이하로 줄어듦", "마지막 고점을 넘으면 매수", f"손절 폭 {p.vcp.max_risk * 100:.0f}% 이하",
+             "목표 이익은 손절 폭의 2배"),
             "몇 주", "일봉",
         ),
         TechniqueMeta(
@@ -51,25 +52,26 @@ def metas(p: TechniqueParams = DEFAULT_PARAMS) -> tuple[TechniqueMeta, ...]:
             (f"52주 고가 −{p.canslim.near_high * 100:.0f}% 이내", f"돌파 거래량 ≥ {p.canslim.breakout_volume:.1f}배",
              f"상승/하락 거래량비 ≥ {p.canslim.udvr_full:.1f}", f"상대강도 ≥ {p.canslim.min_rs:.0f}", "지수 50일선 근처 이상",
              f"손절 −{p.canslim.stop_pct * 100:.0f}%", f"익절 +{p.canslim.target_pct * 100:.0f}%"),
-            "몇 주~몇 달", "일봉 (C·A·I는 재무·수급 연결 뒤)",
+            "몇 주~몇 달", "일봉 (재무·수급 자료는 아직 받지 않음)",
         ),
         TechniqueMeta(
             momentum.BURST_KEY, "모멘텀 버스트", "Pradeep Bonde (Stockbee)", "entry",
             "조용한 베이스 뒤 거래량을 동반한 큰 양봉, 3~5일 단기",
             (f"당일 +{p.burst.min_gain * 100:.0f}% 이상", "거래량 전일보다 증가", f"{p.burst.min_volume:,}주 이상",
-             f"베이스 폭 ≤ {p.burst.max_base_width * 100:.0f}%", "상한가 잠김 제외", "손절 = 당일 저가", f"최대 {p.burst.max_hold_days}일 보유"),
+             f"직전 10일 가격 폭 {p.burst.max_base_width * 100:.0f}% 이하", "상한가로 끝난 날은 뺌", "손절 = 당일 저가", f"최대 {p.burst.max_hold_days}일 보유"),
             "3~5일", "일봉",
         ),
         TechniqueMeta(
             momentum.TURTLE_KEY, "터틀 돌파", "Richard Dennis", "entry",
             "20일 고가 근처에서 기다리다, 장중에 그 고가를 넘는 순간 사는 추세 추종",
-            (f"20일 고가까지 {p.turtle.near_n:g}N 이내", "다음 날 장중 돌파 시 진입", f"손절 = 진입 − {p.turtle.stop_n:.0f}N(ATR20)", "10일 저가 이탈 시 청산"),
+            (f"20일 최고가까지 남은 거리가 하루 평균 변동폭의 {p.turtle.near_n:g}배 이내", "다음 날 장중에 그 가격을 넘으면 매수",
+             f"손절은 산 가격보다 하루 평균 변동폭의 {p.turtle.stop_n:g}배 아래", "10일 최저가 아래로 내려가면 매도"),
             "몇 주", "일봉",
         ),
         TechniqueMeta(
             momentum.VOLBREAK_KEY, "변동성 돌파", "Larry Williams", "entry",
-            "당일 시가 + k × 전일 범위를 장중에 넘으면 사서 다음 날 시가에 판다",
-            (f"k = {p.volbreak.k:.1f}", "20·50일선 위", f"전일 범위 {p.volbreak.min_range_pct * 100:.0f}~{p.volbreak.max_range_pct * 100:.0f}%",
+            f"당일 시가에 전날 변동폭의 {p.volbreak.k:g}배를 더한 값을 장중에 넘으면 사서 다음 날 시가에 판다",
+            ("20·50일선 위", f"전날 변동폭 {p.volbreak.min_range_pct * 100:.0f}~{p.volbreak.max_range_pct * 100:.0f}%",
              f"상대강도 ≥ {p.volbreak.min_rs:.0f}", "다음 거래일 시가 청산"),
             "1일", "일봉 + 장중 시세",
         ),
@@ -78,7 +80,7 @@ def metas(p: TechniqueParams = DEFAULT_PARAMS) -> tuple[TechniqueMeta, ...]:
             "변동성 큰 종목이 단기 과매도일 때, 다음 날 하루 더 빠지면 지정가로 사서 첫 상승 마감에 판다",
             (f"RSI(3) < {p.oversold.max_rsi3:g}", "변동성 상위 절반", f"지정가 = 저가 −{p.oversold.below_low * 100:g}%",
              "종가가 전날보다 오르면 다음 날 시가 청산", f"최대 {p.oversold.max_hold_days}일 보유", f"비상 손절 −{p.oversold.stop_pct * 100:.0f}%",
-             f"국면이 나빠도 총 노출 {p.oversold.exposure_floor * 100:.0f}%까지", "국면이 막힌 날은 좌석 평균 0 이상만"),
+             f"국면이 나빠도 총 노출 {p.oversold.exposure_floor * 100:.0f}%까지", "시장이 약한 날은 위원 의견 평균 0 이상만"),
             "1~5일", "일봉",
         ),
         TechniqueMeta(
@@ -94,7 +96,7 @@ def metas(p: TechniqueParams = DEFAULT_PARAMS) -> tuple[TechniqueMeta, ...]:
             value.VALUE_KEY, "가치 점검", "Benjamin Graham · Peter Lynch", "value",
             "같은 업종 안에서 싸고(PER·PBR) 돈을 잘 버는(ROE) 회사",
             (f"PER 또는 PBR 업종 백분위 ≤ {p.value.cheap_percentile:.0f}", f"ROE 업종 백분위 ≥ {p.value.quality_percentile:.0f}", "흑자"),
-            "참고 관점", "재무 (증권사 연결 뒤)",
+            "참고 관점", "재무 (아직 받지 않음)",
         ),
     )
 

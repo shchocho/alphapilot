@@ -27,7 +27,7 @@ def value_check(market: Market, code: str, i: int, p: ValueParams) -> TechniqueR
     fund = market.fundamentals.get(code)
     info = market.info.get(code)
     if fund is None or info is None or fund.per is None or fund.pbr is None or fund.roe is None:
-        return TechniqueResult(VALUE_KEY, name, False, 0.0, state="insufficient", notes=["재무 데이터가 없습니다(증권사 연결 뒤 활성화)"])
+        return TechniqueResult(VALUE_KEY, name, False, 0.0, state="insufficient", notes=["재무 자료를 아직 받아오지 않아 가치는 점검하지 않습니다"])
 
     peers = [market.fundamentals[c] for c, s in market.info.items() if s.sector == info.sector and c in market.fundamentals]
     pers = [x.per for x in peers if x.per is not None and x.per > 0]

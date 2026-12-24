@@ -16,6 +16,18 @@ CONVICTION_MULTIPLIER: dict[str, float] = {
     "very_high": 1.75,
 }
 
+# 설정 화면과 같은 이름. 장부의 '한도 변경' 줄과 입력 오류 안내에 쓴다
+LIMIT_LABELS: dict[str, str] = {
+    "max_positions": "최대 보유 종목 수", "max_position_pct": "한 종목 최대 비중", "max_sector_pct": "한 업종 최대 비중",
+    "max_heat_pct": "손절 시 총손실 상한", "min_cash_pct": "남겨 둘 현금", "max_order_value_pct": "주문 한 건 최대 금액",
+    "max_orders_per_day": "하루 최대 주문 수", "daily_loss_limit_pct": "하루 손실 한도", "weekly_loss_limit_pct": "한 주 손실 한도",
+    "monthly_loss_limit_pct": "한 달 손실 한도", "drawdown_reduce_pct": "낙폭 1단계", "drawdown_half_pct": "낙폭 2단계",
+    "drawdown_block_pct": "낙폭 3단계", "drawdown_halt_pct": "낙폭 4단계", "consecutive_stops_pause": "연속 손절 횟수",
+    "risk_per_trade_pct": "한 건에 거는 위험", "min_buy_conviction": "매수에 필요한 최소 확신", "max_stop_pct": "손절 폭 상한",
+    "max_cost_to_risk": "비용 ÷ 위험 상한", "min_reward_to_risk": "최소 손익비", "min_avg_value": "하루 평균 거래대금 하한",
+    "max_adv_pct": "주문 ÷ 하루 거래대금 상한", "price_recheck_pct": "승인 때 가격 허용 폭",
+}
+
 
 class RiskLimits(BaseModel):
     # 계좌
@@ -51,9 +63,9 @@ class RiskLimits(BaseModel):
     def _ordered_drawdown_steps(self) -> RiskLimits:
         steps = (self.drawdown_reduce_pct, self.drawdown_half_pct, self.drawdown_block_pct, self.drawdown_halt_pct)
         if list(steps) != sorted(steps) or len(set(steps)) != len(steps):
-            raise ValueError("낙폭 단계는 축소 < 절반 < 신규 중단 < 엔진 정지 순서여야 합니다")
+            raise ValueError("낙폭 한도는 1단계 < 2단계 < 3단계 < 4단계 순서로 커져야 합니다")
         if not (self.daily_loss_limit_pct <= self.weekly_loss_limit_pct <= self.monthly_loss_limit_pct):
-            raise ValueError("손실 한도는 일 ≤ 주 ≤ 월 순서여야 합니다")
+            raise ValueError("손실 한도는 하루 ≤ 한 주 ≤ 한 달 순서여야 합니다")
         if self.min_buy_conviction not in CONVICTION_MULTIPLIER:
             raise ValueError("min_buy_conviction 값이 잘못됐습니다")
         return self

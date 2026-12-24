@@ -48,7 +48,7 @@ KIND_LABELS: dict[str, str] = {
     "sleeve": "내 종목 운용",
     "data": "데이터",
     "broker": "증권사",
-    "deposit": "입금",
+    "deposit": "입출금",
     "error": "오류",
 }
 

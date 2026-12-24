@@ -18,7 +18,16 @@ from app.committee.deliberation import (
     deliberate_holding,
 )
 from app.committee.escalation import entry_branch, holding_branch, resolve, second_opinion
-from app.committee.llm import AnthropicLlm, LlmError, LlmResult, LlmUsage, estimate_cost
+from app.committee.llm import (
+    MODEL_LABELS,
+    PRICES,
+    SELECTABLE_MODELS,
+    AnthropicLlm,
+    LlmError,
+    LlmResult,
+    LlmUsage,
+    estimate_cost,
+)
 from app.committee.seats import SEAT_WEIGHTS, blend, build_seats, seat, votes
 from app.core.models import Decision, Position, Signal, StockInfo
 from app.regime.regime import compute_regime
@@ -107,14 +116,14 @@ def test_rules_committee_buys_a_leader_in_a_healthy_market():
 def test_rules_committee_holds_below_buy_threshold():
     decision = rules_committee.decide_entry(CODE, "x", [sig("trend", 0.2), sig("regime", 0.1), sig("risk", 0.0)], "VCP")
     assert decision.action == "HOLD"
-    assert "못 미칩니다" in decision.thesis
+    assert "보다 낮습니다" in decision.thesis
 
 
 def test_risk_seat_veto_blocks_a_buy_even_with_strong_signals():
     seats = [sig("trend", 1.0), sig("breakout", 1.0), sig("momentum", 1.0), sig("regime", 0.6), sig("risk", -0.7)]
     decision = rules_committee.decide_entry(CODE, "x", seats, "VCP")
     assert decision.action == "HOLD"
-    assert "거부권" in decision.thesis
+    assert "리스크 위원이 막았습니다" in decision.thesis
 
 
 def test_weak_market_blocks_new_buys():
@@ -210,6 +219,26 @@ async def test_standard_deliberation_runs_bull_bear_risk_then_chair():
     assert all(ok for _, _, ok, _ in budget.records)
 
 
+async def test_an_answer_in_the_wrong_shape_is_asked_once_more():
+    class Flaky(FakeLlm):
+        def __init__(self, failures: int) -> None:
+            super().__init__({"bull": ARGUMENT, "bear": ARGUMENT, "risk": RISK_OK, "chair": FINAL_BUY})
+            self.failures = failures
+
+        async def complete(self, **kw):
+            if kw["role"] == "chair" and self.failures > 0:
+                self.failures -= 1
+                raise LlmError("invalid_output", "형식 불일치")
+            return await super().complete(**kw)
+
+    budget = FakeBudget()
+    decision, _ = await deliberate_entry(entry_ctx(), Flaky(1), budget)
+    assert (decision.action, decision.status) == ("BUY", "ok")
+    assert [(role, ok) for role, _, ok, _ in budget.records][-2:] == [("chair", False), ("chair", True)]
+    decision, _ = await deliberate_entry(entry_ctx(), Flaky(2), FakeBudget())
+    assert (decision.action, decision.status) == ("HOLD", "review")
+
+
 async def test_all_calls_share_the_same_system_and_report_prefix_for_caching():
     llm = FakeLlm({"bull": ARGUMENT, "bear": ARGUMENT, "risk": RISK_OK, "chair": FINAL_BUY})
     await deliberate_entry(entry_ctx(), llm, FakeBudget())
@@ -291,7 +320,7 @@ def test_entry_report_states_the_fixed_envelope_and_allowed_actions():
     envelope = report["주문 계획(규칙이 계산, 변경 불가 범위)"]
     assert envelope["확신 등급별 최대 수량"]["high"] == 50
     assert envelope["계획 손절가"] > 0
-    assert len(report["좌석 의견"]) == 8
+    assert len(report["위원 의견"]) == 8
 
 
 def test_anonymised_report_hides_name_code_sector_and_date():
@@ -318,12 +347,13 @@ async def test_holding_review_failure_keeps_the_position():
 # ── 비용·SDK 호출 형태 ────────────────────────────────────────────────────────
 
 def test_cost_estimate_uses_model_prices_and_cache_rates():
-    # Opus 5.5: 입력 $4, 출력 $20, 캐시 읽기 $0.20 (100만 토큰당)
-    assert estimate_cost("claude-opus-5-5", 1_000_000, 0) == pytest.approx(4.0)
-    assert estimate_cost("claude-opus-5-5", 0, 1_000_000) == pytest.approx(20.0)
-    assert estimate_cost("claude-opus-5-5", 0, 0, cache_read=1_000_000) == pytest.approx(0.20)
-    assert estimate_cost("claude-opus-5-5", 0, 0, cache_write=1_000_000) == pytest.approx(5.0)
-    assert estimate_cost("claude-sonnet-5-5", 1_000_000, 1_000_000) == pytest.approx(12.0)
+    # Opus 5.6: 입력 $4, 출력 $20, 캐시 읽기 $0.20 (100만 토큰당)
+    assert estimate_cost("claude-opus-5-6", 1_000_000, 0) == pytest.approx(4.0)
+    assert estimate_cost("claude-opus-5-6", 0, 1_000_000) == pytest.approx(20.0)
+    assert estimate_cost("claude-opus-5-6", 0, 0, cache_read=1_000_000) == pytest.approx(0.20)
+    assert estimate_cost("claude-opus-5-6", 0, 0, cache_write=1_000_000) == pytest.approx(5.0)
+    assert estimate_cost("claude-sonnet-5-6", 1_000_000, 1_000_000) == pytest.approx(12.0)
+    assert set(SELECTABLE_MODELS) == set(MODEL_LABELS) == set(PRICES)
 
 
 class _FakeMessages:
@@ -341,12 +371,12 @@ class _FakeMessages:
 def _sdk_response(text="{}", stop_reason="end_turn"):
     return SimpleNamespace(
         content=[SimpleNamespace(type="thinking", thinking=""), SimpleNamespace(type="text", text=text)],
-        stop_reason=stop_reason, model="claude-opus-5-5",
+        stop_reason=stop_reason, model="claude-opus-5-6",
         usage=SimpleNamespace(input_tokens=1200, output_tokens=300, cache_read_input_tokens=800, cache_creation_input_tokens=0),
     )
 
 
-def _llm_with(fake_beta=None, fake_plain=None, model="claude-opus-5-5") -> AnthropicLlm:
+def _llm_with(fake_beta=None, fake_plain=None, model="claude-opus-5-6") -> AnthropicLlm:
     llm = AnthropicLlm("test-key", model=model, effort="medium")
     llm._client = SimpleNamespace(beta=SimpleNamespace(messages=fake_beta), messages=fake_plain)
     return llm
@@ -357,7 +387,7 @@ async def test_opus_request_uses_refusal_fallback_structured_output_and_cache_br
     llm = _llm_with(fake_beta=beta)
     result = await llm.complete(system="헌장", shared="리포트", task="역할", schema={"type": "object"}, role="chair")
     kw = beta.kwargs
-    assert kw["model"] == "claude-opus-5-5"
+    assert kw["model"] == "claude-opus-5-6"
     assert kw["betas"] == ["server-side-fallback-2026-07-01"] and kw["fallbacks"] == "default"
     assert kw["output_config"] == {"effort": "medium", "format": {"type": "json_schema", "schema": {"type": "object"}}}
     assert "thinking" not in kw and "temperature" not in kw
@@ -375,8 +405,9 @@ async def test_haiku_request_goes_through_the_plain_endpoint_without_fallbacks()
     assert "fallbacks" not in plain.kwargs and "betas" not in plain.kwargs
 
 
-@pytest.mark.parametrize(("stop_reason", "kind"), [("refusal", "refusal"), ("max_tokens", "truncated")])
-async def test_refusal_and_truncation_raise_typed_errors(stop_reason, kind):
+@pytest.mark.parametrize(("stop_reason", "kind"), [("refusal", "refusal"), ("max_tokens", "truncated"),
+                                                   ("schema_enforcement_failed", "invalid_output"), ("model_context_window_exceeded", "api")])
+async def test_unfinished_answers_raise_typed_errors(stop_reason, kind):
     llm = _llm_with(fake_beta=_FakeMessages(_sdk_response(stop_reason=stop_reason)))
     with pytest.raises(LlmError) as info:
         await llm.complete(system="s", shared="r", task="t", schema={}, role="chair")
@@ -402,7 +433,17 @@ def test_missing_api_key_is_not_configured():
 
 
 def test_unknown_model_falls_back_to_default():
-    assert AnthropicLlm("k", model="gpt-something").model == "claude-opus-5-5"
+    assert AnthropicLlm("k", model="gpt-something").model == "claude-opus-5-6"
+
+
+async def test_api_errors_say_why():
+    import anthropic
+    import httpx2
+
+    response = httpx2.Response(400, request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
+    refused = anthropic.BadRequestError("bad", response=response, body={"error": {"message": "requires 30-day data retention"}})
+    with pytest.raises(LlmError, match="HTTP 400: requires 30-day data retention"):
+        await _llm_with(fake_beta=_FakeMessages(refused)).complete(system="s", shared="r", task="t", schema={}, role="chair")
 
 
 # ── 분기 판단(규칙 + AI 분기) ─────────────────────────────────────────────────
@@ -425,7 +466,7 @@ def test_entry_branch_asks_only_when_rules_alone_cannot_tell():
              sig("value", -0.5), sig("risk", 0.2)]
     assert "의견이 갈립니다" in entry_branch(split, rules_entry(split))
     caution = [sig("trend", 1.0), sig("breakout", 1.0), sig("regime", 0.5), sig("risk", -0.3)]
-    assert "리스크 좌석이 경고" in entry_branch(caution, rules_entry(caution))
+    assert "리스크 위원이 경고" in entry_branch(caution, rules_entry(caution))
 
 
 def test_entry_branch_never_escalates_a_safety_hold():

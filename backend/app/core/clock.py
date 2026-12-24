@@ -19,23 +19,24 @@ _HOLIDAYS_2026 = (
     "2026-05-05", "2026-05-25", "2026-06-03", "2026-07-17", "2026-08-17", "2026-09-24",
     "2026-09-25", "2026-10-05", "2026-10-09", "2026-12-25", "2026-12-31",
 )
-# 2027년: 법정 공휴일 규칙으로 계산한 잠정 목록. 거래소 공지로 반드시 다시 확인한다.
-_HOLIDAYS_2027_TENTATIVE = (
-    "2027-01-01", "2027-02-05", "2027-02-08", "2027-03-01", "2027-05-05", "2027-05-13",
-    "2027-08-16", "2027-09-14", "2027-09-15", "2027-09-16", "2027-10-04", "2027-10-11",
+# 2027년: 천문연구원 월력요항의 관공서 공휴일·대체공휴일(설날은 2/7 일요일이라 2/9가 대체공휴일)과 노동절, 연말 휴장. 2026-12-24 확인.
+# shortcut: 개장 시각이 바뀌는 날(1/4 10시 개장, 11/18 수능일 1시간 늦춤)은 평소 시각으로 돈다. 그날 첫 주문이 거부되면 시각표를 넣는다.
+_HOLIDAYS_2027 = (
+    "2027-01-01", "2027-02-08", "2027-02-09", "2027-03-01", "2027-05-03", "2027-05-05", "2027-05-13",
+    "2027-07-19", "2027-08-16", "2027-09-14", "2027-09-15", "2027-09-16", "2027-10-04", "2027-10-11",
     "2027-12-27", "2027-12-31",
 )
 KRX_HOLIDAYS: frozenset[date] = frozenset(
-    date.fromisoformat(d) for d in (*_HOLIDAYS_2026, *_HOLIDAYS_2027_TENTATIVE)
+    date.fromisoformat(d) for d in (*_HOLIDAYS_2026, *_HOLIDAYS_2027)
 )
-CALENDAR_CONFIRMED_THROUGH = date(2026, 12, 31)
+CALENDAR_CONFIRMED_THROUGH = date(2027, 12, 31)
 
 SessionPhase = Literal["closed", "pre_open", "regular", "closing_auction", "after_close"]
 
 _PRE_OPEN = time(8, 0)
 _OPEN = time(9, 0)
 _CLOSING_AUCTION = time(15, 20)
-_CLOSE = time(15, 30)
+MARKET_CLOSE = time(15, 30)
 _DAY_END = time(20, 0)
 
 
@@ -80,7 +81,7 @@ def session_phase(moment: datetime, extra_holidays: frozenset[date] = frozenset(
         return "pre_open"
     if t < _CLOSING_AUCTION:
         return "regular"
-    if t < _CLOSE:
+    if t < MARKET_CLOSE:
         return "closing_auction"
     return "after_close"
 
@@ -90,5 +91,5 @@ def seconds_until_close(moment: datetime) -> int | None:
     local = moment.astimezone(KST)
     if session_phase(local) not in ("regular", "closing_auction"):
         return None
-    close_at = datetime.combine(local.date(), _CLOSE, tzinfo=KST)
+    close_at = datetime.combine(local.date(), MARKET_CLOSE, tzinfo=KST)
     return max(0, int((close_at - local).total_seconds()))

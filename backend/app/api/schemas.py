@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.sleeves.config import PlanConfig
 from app.techniques.registry import DEFAULT_ENTRY_KEYS
@@ -45,6 +45,7 @@ class BrokerKeysBody(BaseModel):
 
 class DecideBody(BaseModel):
     approve: bool
+    accept_price: bool = False  # 계획한 가격과 지금 가격이 많이 다르다는 안내를 보고도 승인한다
     note: str = Field("", max_length=200)
 
 
@@ -60,6 +61,7 @@ class SeenBody(BaseModel):
 class EnvBody(BaseModel):
     env: Literal["sim", "mock", "live"]
     confirm: str = Field("", max_length=64)
+    leave_holdings: bool = False  # 보유 종목을 두고 키움 환경을 떠나도 되는지(손절 감시가 멈춘다)
 
 
 class BrokerTestBody(BaseModel):
@@ -68,12 +70,19 @@ class BrokerTestBody(BaseModel):
 
 class SimResetBody(BaseModel):
     start: date | None = None
-    initial_cash: int | None = Field(None, ge=1_000_000, le=100_000_000_000)
+    initial_cash: int | None = Field(None, ge=100_000, le=100_000_000_000)
 
 
 class DepositBody(BaseModel):
-    amount: int = Field(..., ge=10_000, le=1_000_000_000)
+    amount: int = Field(..., ge=-1_000_000_000, le=1_000_000_000)  # 음수는 계좌에서 뺀 돈
     note: str = Field("", max_length=100)
+
+    @field_validator("amount")
+    @classmethod
+    def _worth_recording(cls, value: int) -> int:
+        if abs(value) < 10_000:
+            raise ValueError("1만 원부터 기록할 수 있습니다")
+        return value
 
 
 class ConfirmBody(BaseModel):
@@ -102,7 +111,7 @@ class PreviewBody(BaseModel):
 class BacktestBody(BaseModel):
     start: date | None = None
     end: date | None = None
-    initial_cash: int = Field(30_000_000, ge=1_000_000, le=100_000_000_000)
+    initial_cash: int = Field(30_000_000, ge=100_000, le=100_000_000_000)
     techniques: list[str] = Field(default_factory=lambda: list(DEFAULT_ENTRY_KEYS))
     max_candidates: int = Field(8, ge=1, le=30)
 

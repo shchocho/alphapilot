@@ -18,7 +18,14 @@ from app.sleeves import logic
 from app.sleeves import service as sleeve_module
 from app.sleeves.config import PlanConfig, SleeveConfig, WatchItem
 from app.sleeves.service import SleeveService, plan_changes
-from app.store.db import SleeveOrderRow, SleeveSignalRow, SleeveTradeRow, make_engine, make_session_factory
+from app.store.db import (
+    SleeveBookRow,
+    SleeveOrderRow,
+    SleeveSignalRow,
+    SleeveTradeRow,
+    make_engine,
+    make_session_factory,
+)
 from tests.helpers import END, trading_days
 
 DAYS = trading_days(8)
@@ -53,9 +60,10 @@ class FakeLlm:
 @pytest.fixture
 def sleeves(monkeypatch):
     stocks = load_universe()[:10]
+    monkeypatch.setattr(service_module, "load_universe", lambda: stocks)
     for module in (service_module, sleeve_module):
-        monkeypatch.setattr(module, "load_universe", lambda: stocks)
         monkeypatch.setattr(module, "universe_map", lambda: {s.code: s for s in stocks})
+    monkeypatch.setattr(service_module, "ETFS", ())
     config = Settings(_env_file=None, AP_DATA_PROVIDER="sample")
     factory = make_session_factory(make_engine(None))
     svc = EngineService(config, factory, provider=SampleProvider(end=D1))
@@ -102,6 +110,15 @@ def test_lookup_fetches_bars_for_a_code_outside_the_universe(sleeves):
     assert info["code"] == ETF and not info["in_universe"] and info["bars"] > 100
     with pytest.raises(EngineError, match="6자리"):
         sleeves.lookup("12")
+
+
+def test_codes_the_engine_added_stay_when_the_plan_has_another_outside_code(sleeves):
+    other = "091160"
+    sleeves.lookup(ETF)
+    sleeves.lookup(other)
+    sleeves.svc.market = sleeves.market([ETF])  # 엔진 시장에는 유니버스 밖 ETF도 들어 있다
+    both = sleeves.market([ETF, other])
+    assert {ETF, other} <= set(both.stocks) and ETF in both.info
 
 
 def test_save_creates_revision_books_and_deposits_only_for_paper(sleeves):
@@ -155,6 +172,35 @@ def test_rerun_on_the_same_day_replaces_signals_and_restores_the_book(sleeves):
     assert view["sleeves"][0]["book"]["installments_done"] == 1  # 같은 날 다시 돌려도 회차는 한 번
 
 
+def test_money_added_after_todays_run_survives_a_rerun(sleeves):
+    sleeves.lookup(ETF)
+    sleeves.save(plan(sleeves))
+    asyncio.run(sleeves.run())
+    more = sleeves.current()[1].model_copy(deep=True)
+    more.total, more.sleeves[0].amount = 1_200_000, 700_000
+    sleeves.save(more)
+    asyncio.run(sleeves.run(force=True))  # 같은 날 다시 심의하면 심의 직전 장부로 되돌아간다
+    book = sleeves.overview()["sleeves"][0]["book"]
+    assert (book["cash"], book["contributed"]) == (700_000, 700_000)
+
+
+def test_a_new_run_does_not_replace_sell_all_orders(sleeves):
+    sleeves.lookup(ETF)
+    sleeves.save(plan(sleeves))
+    asyncio.run(sleeves.run())
+    paper = sleeves.current()[1].sleeves[0]
+    with sleeves.sf() as s, s.begin():
+        row = s.get(SleeveBookRow, paper.id)
+        book = logic.Book.from_dict(json.loads(row.state))
+        book.positions[sleeves.codes[0]] = logic.Lot(3, 60_000.0, "가")
+        row.state = json.dumps(book.to_dict())
+    assert sleeves.liquidate(paper.id) == {"orders": 1}
+    assert paper.id not in sleeves.estimate(force=True)["targets"]
+    asyncio.run(sleeves.run(force=True))
+    waiting = rows(sleeves, SleeveOrderRow, sleeve_id=paper.id, status="pending")
+    assert [(o.side, o.qty, o.note) for o in waiting] == [("sell", 3, "모두 팔기")]
+
+
 def test_orders_fill_at_the_next_days_open(sleeves):
     sleeves.lookup(ETF)
     cfg = plan(sleeves)
@@ -202,8 +248,6 @@ def test_amount_changes_deposit_or_are_refused_when_cash_is_short(sleeves):
     assert rows(sleeves, SleeveTradeRow, kind="deposit")[-1].amount == 200_000
     # 현금보다 많이 빼려 하면 거부
     with sleeves.sf() as s, s.begin():
-        from app.store.db import SleeveBookRow
-
         row = s.get(SleeveBookRow, cur.sleeves[0].id)
         book = logic.Book.from_dict(json.loads(row.state))
         book.cash = 50_000

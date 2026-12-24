@@ -2,7 +2,9 @@
 
 import json
 from datetime import date, timedelta
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from sqlalchemy import delete, select
 
@@ -13,16 +15,15 @@ from app.committee.llm import LlmError, LlmResult, LlmUsage
 from app.config import Settings
 from app.core import clock
 from app.core.clock import kst
-from app.core.models import Fill, Intent
+from app.core.models import Fill, Intent, Position
 from app.data.sample import SampleProvider
 from app.data.universe import load_universe
 from app.engine import repo
 from app.engine import service as service_module
 from app.engine.core import EngineConfig
 from app.engine.scheduler import MAINTENANCE_DONE_KEY, SCHEDULER_DONE_KEY, Scheduler
-from app.engine.service import CAUGHT_UP_KEY, EngineError, EngineService
+from app.engine.service import CAUGHT_UP_KEY, EngineError, EngineService, explain
 from app.engine.settings import EngineSettings
-from app.techniques.registry import REGIME_FREE
 from app.risk.breakers import DRAWDOWN_COOLOFF_DAYS, evaluate_breakers
 from app.risk.limits import RiskLimits
 from app.store.db import (
@@ -37,6 +38,7 @@ from app.store.db import (
     make_engine,
     make_session_factory,
 )
+from app.techniques.registry import REGIME_FREE
 from tests.helpers import END
 
 ARGUMENT = {"points": ["근거"], "strongest_evidence": "수치", "weakest_spot": "없음"}
@@ -66,6 +68,7 @@ def prepared():
     mp = pytest.MonkeyPatch()
     mp.setattr(service_module, "load_universe", lambda: stocks)
     mp.setattr(service_module, "universe_map", lambda: {s.code: s for s in stocks})
+    mp.setattr(service_module, "ETFS", ())
     config = Settings(_env_file=None, AP_DATA_PROVIDER="sample")
     factory = make_session_factory(make_engine(None))
     svc = EngineService(config, factory, provider=SampleProvider(end=END))
@@ -215,14 +218,30 @@ async def test_level_two_auto_approves_only_small_orders(svc):
     assert intents(svc, statuses=("approved",))
 
 
-async def test_restart_while_running_forces_approval_until_confirmed(svc):
+async def test_restart_keeps_the_paper_account_trading(svc):
+    """가상 계좌는 돈이 나가지 않는다. 서버가 다시 켜질 때마다 사람이 확인해야 하면 매매가 조용히 멈춘다."""
     svc.update_settings({"automation_level": 3})
     svc.startup()  # 가동 중에 프로세스가 다시 뜬 상황
-    assert svc.status()["resume_check_required"]
-    await svc.advance(1)
-    assert intents(svc, statuses=("pending_approval",)) and not intents(svc, statuses=("approved",))
-    svc.confirm_resume()
     assert not svc.status()["resume_check_required"]
+    await svc.advance(1)
+    assert intents(svc, statuses=("approved",)) and not intents(svc, statuses=("pending_approval",))
+
+
+def test_restart_while_running_with_a_broker_forces_approval_until_confirmed(svc):
+    svc.kv.save_settings(EngineSettings(decider="rules", state="running", env="mock", automation_level=3))
+    svc.startup()
+    st = svc.settings()
+    assert st.resume_check_required
+    buy = Intent(id="x", chain_id="x", created_on=END, trade_date=END, code="005930", name="삼성전자", side="buy", qty=1)
+    assert svc._initial_status(buy, st)[0] == "pending_approval"
+    svc.confirm_resume()
+    assert svc._initial_status(buy, svc.settings())[0] == "approved"
+
+
+def test_an_old_restart_check_is_cleared_in_the_paper_account(svc):
+    svc.kv.save_settings(EngineSettings(decider="rules", state="running", resume_check_required=True))
+    svc.startup()
+    assert not svc.settings().resume_check_required
 
 
 # ── 재생·원장 ─────────────────────────────────────────────────────────────────
@@ -338,12 +357,44 @@ async def test_stop_cancels_open_intents_and_skips_the_committee(svc):
     svc.update_settings({"automation_level": 3})
     await svc.advance(1)
     assert intents(svc, statuses=("approved",))
+    plans = svc.status()["open_plans"]  # 화면이 정지하기 전에 "계획 N건을 취소합니다"로 알리는 수
     result = svc.stop()
-    assert result["cancelled"] >= 1 and svc.status()["state"] == "stopped"
+    assert result["cancelled"] == plans >= 1 and svc.status()["state"] == "stopped" and svc.status()["open_plans"] == 0
     assert intents(svc, statuses=("approved", "pending_approval")) == []
     await svc.advance(1)
     assert rows(svc, TradeRow) == []
     assert any("건너뜁니다" in r.summary for r in svc.ledger.rows(env="sim"))
+
+
+def test_a_stopped_engine_cannot_be_released_with_pause(svc):
+    svc.stop()
+    with pytest.raises(EngineError):
+        svc.pause()
+    assert svc.settings().state == "stopped"
+    svc.start()
+    before = svc.ledger.last_seq("sim")
+    svc.pause()
+    svc.pause()  # 이미 멈춰 있으면 아무것도 하지 않는다
+    assert svc.ledger.last_seq("sim") == before + 1
+
+
+def test_an_automatic_halt_cancels_buys_but_keeps_the_rule_exits(svc):
+    with svc.sf() as s, s.begin():
+        for side, source in (("buy", "committee"), ("sell", "rule_exit")):
+            repo.upsert_intent(s, "sim", Intent(id=f"h-{side}", chain_id="x", created_on=END, trade_date=END, code="000001", name="종목",
+                                                side=side, qty=1, status="approved", source=source))
+    assert svc._cancel_open_intents("sim", "엔진 정지로 취소", buys_only=True) == 1
+    assert {r.id: r.status for r in intents(svc)} == {"h-buy": "cancelled", "h-sell": "approved"}
+
+
+def test_shares_sold_in_pieces_count_as_one_exit(svc):
+    with svc.sf() as s, s.begin():
+        for day, code, pnl in (("2026-11-11", "000001", -100), ("2026-11-12", "000002", -70), ("2026-11-12", "000002", -30)):
+            s.add(TradeRow(env="sim", day=day, code=code, name=code, side="sell", qty=1, price=1, fee=0, tax=0, reason="stop",
+                           technique="vcp", chain_id="x", pnl=pnl))
+    with svc.sf() as s:
+        assert repo.recent_exits(s, "sim") == [(date(2026, 11, 11), "stop", -100.0), (date(2026, 11, 12), "stop", -100.0)]
+        assert repo.recent_exits(s, "sim", limit=1) == [(date(2026, 11, 12), "stop", -100.0)]
 
 
 async def test_liquidate_sells_every_position_on_the_next_trading_day(svc):
@@ -438,6 +489,35 @@ async def test_dashboard_counts_returns_against_the_money_put_in(svc, prepared):
     kospi = svc.market.indexes["KOSPI"].close
     t0, t1, t2 = (svc.market.cal_index(date.fromisoformat(c.d)) for c in (curve[0], curve[-2], curve[-1]))
     assert curve[-1].benchmark == pytest.approx(30_000_000 * kospi[t2] / kospi[t0] + 1_000_000 * kospi[t2] / kospi[t1])
+
+
+async def test_a_withdrawal_leaves_the_ledger_and_cannot_go_below_zero(svc):
+    await svc.record_deposit(-5_000_000)
+    with svc.sf() as s:
+        account = repo.get_account(s, "sim", 30_000_000)
+        assert (account.cash, account.peak_equity) == (25_000_000, 25_000_000)
+    assert any(r.summary.startswith("출금: 5,000,000원") for r in svc.ledger.rows(env="sim") if r.kind == "deposit")
+    with pytest.raises(EngineError):
+        await svc.record_deposit(-25_000_001)
+
+
+async def test_a_withdrawal_does_not_look_like_a_loss(svc, prepared):
+    """고점 3,000만·자산 2,700만(−10%)에서 1,000만 원을 뺀다. 고점에서도 같은 금액을 빼면 −15%가 되어, 새로 잃은 돈 없이 매수가 멈췄다."""
+    decision_day = prepared[2]
+    cal, t = svc.market.calendar, svc.market.cal_index(decision_day)
+    with svc.sf() as s, s.begin():
+        for k, equity in ((t - 2, 27_300_000), (t - 1, 27_000_000)):
+            repo.save_equity(s, "sim", cal[k], float(equity), equity, 0.0, None)
+        account = repo.get_account(s, "sim", 30_000_000)
+        account.cash, account.peak_equity = 27_000_000, 30_000_000
+    await svc.record_deposit(-10_000_000)
+    with svc.sf() as s:
+        history, peak = repo.equity_history(s, "sim"), repo.get_account(s, "sim", 30_000_000).peak_equity
+    breaker = evaluate_breakers(history, decision_day, 17_000_000, peak, [], RiskLimits())
+    assert breaker.drawdown_pct == pytest.approx(-0.10) and breaker.daily_pct == pytest.approx(0) and not breaker.new_buys_blocked
+    assert history[-2][1] / history[-1][1] == pytest.approx(27.3 / 27)  # 지난 손익률은 그대로다
+    view = views.dashboard(svc)["account"]
+    assert view["day_pnl"] == -300_000 and view["day_pct"] == pytest.approx(-0.3 / 27.3)  # 금액은 실제로 잃은 만큼
 
 
 async def test_sim_reset_forgets_deposits(svc):
@@ -604,8 +684,8 @@ async def test_after_close_breakouts_follow_the_hourly_watch_and_fall_back_to_da
     _, _, decision_day, _ = prepared
     await svc.advance(1)  # 첫 처리: 장후 심의만
     st = svc.settings()
-    day = svc._next_day(decision_day, st)
-    day2 = svc._next_day(day, st)
+    day = svc.next_day(decision_day, st)
+    day2 = svc.next_day(day, st)
     taken = {r.code for r in intents(svc)}
     a, b, c = [x for x in svc.market.stocks if x not in taken][:3]
 
@@ -635,6 +715,69 @@ async def test_after_close_breakouts_follow_the_hourly_watch_and_fall_back_to_da
     assert any("일봉으로 판정" in r.summary for r in svc.ledger.rows(env="sim", kinds=["fill_buy"]) if r.code == c)
 
 
+async def test_approving_an_open_buy_asks_again_when_the_price_has_moved(svc, monkeypatch):
+    day, stamp = date(2026, 11, 16), kst(2026, 11, 16, 10, 5)
+    a, b = list(svc.market.stocks)[:2]
+    with svc.sf() as s, s.begin():
+        for code, kind in ((a, "open"), (b, "trigger")):
+            it = _breakout(code, day, status="pending_approval")
+            it.entry_type = kind
+            repo.upsert_intent(s, "sim", it)
+    monkeypatch.setattr(clock, "now_kst", lambda: stamp)
+    monkeypatch.setattr(svc, "quotes_at", stamp)
+    monkeypatch.setattr(svc, "quotes", {x: Quote(x, price=51_000, prev_close=50_000, open=50_000, high=51_000, low=50_000, volume=1) for x in (a, b)})
+    with pytest.raises(EngineError, match="2.0% 높습니다") as moved:
+        svc.decide_intent(f"b-{a}-pending_approval", approve=True)
+    assert moved.value.code == "price_moved" and len(intents(svc, statuses=("approved",))) == 0
+    assert svc.decide_intent(f"b-{a}-pending_approval", approve=True, accept_price=True)["status"] == "approved"
+    assert svc.decide_intent(f"b-{b}-pending_approval", approve=True)["status"] == "approved"  # 돌파 주문은 주문할 때 가격을 확인한다
+    with pytest.raises(EngineError, match="주문 예정"):
+        svc.decide_intent(f"b-{a}-pending_approval", approve=True)
+
+
+async def test_the_dashboard_says_why_nothing_is_bought(svc):
+    """2026-12: 넉 주 동안 한 건도 사지 않았는데 화면에는 '지금 할 일은 없습니다'만 보였다."""
+    svc.update_settings({"automation_level": 1})
+    await svc.advance(2)  # 첫날 계획은 승인하지 않아 사라진다
+    buying = views.dashboard(svc)["buying"]
+    why = {r["key"]: r for r in buying["reasons"]}
+    assert (buying["last_buy"], buying["buy_days"]) == (None, 0)
+    assert why["behind"]["act"] and "거래일이 남아 있습니다" in why["behind"]["text"]
+    assert why["approval"]["act"] and "사라진 매수 계획이" in why["approval"]["detail"]
+    svc.update_settings({"automation_level": 3})
+    svc.pause()
+    why = [r["key"] for r in views.dashboard(svc)["buying"]["reasons"]]
+    assert why[0] == "state" and "approval" not in why
+
+
+async def test_signals_stopped_by_limits_are_not_called_no_signal(svc):
+    """신호가 62종목에서 나왔는데 화면은 '신호가 나온 종목이 없었습니다'라고 했다."""
+    svc.sim_reset(date.fromisoformat(svc.sim_day()) if svc.sim_day() else None, 100_000)
+    svc.start()
+    svc.update_limits({"max_position_pct": 0.01, "max_order_value_pct": 0.01})  # 한 종목에 1,000원까지: 살 수 있는 종목이 없다
+    await svc.advance(1)
+    board = views.dashboard(svc)
+    assert board["funnel"]["counts"][1] > 0 and board["funnel"]["counts"][2] == 0
+    why = {r["key"]: r["text"] for r in board["buying"]["reasons"]}
+    assert "한도 때문에" in why["blocked"] and "candidates" not in why
+
+
+def test_errors_are_explained_by_what_went_wrong():
+    assert explain(TimeoutError()) == explain(httpx.ConnectError("x")) == "네트워크 연결이 끊겼거나 응답이 없습니다"
+    assert explain(OSError(28, "No space left on device")).startswith("서버 파일을 읽거나 쓰지 못했습니다")
+    assert explain(EngineError("이미 끝난 계획입니다")) == "이미 끝난 계획입니다"
+    assert "KeyError" not in explain(KeyError("x"))
+
+
+def test_setting_changes_are_logged_in_words(svc):
+    start = svc.ledger.last_seq("sim")
+    svc.update_settings({"automation_level": 3, "etf_share": 0.5, "enabled_techniques": ["turtle"]})
+    svc.update_limits({"daily_loss_limit_pct": 0.03})
+    changed, limit = _events_since(svc, start, "settings")
+    assert "자동화 단계 모두 승인 → 완전 자동" in changed and "ETF 몫 70% → 50%" in changed and "→ 터틀 돌파" in changed
+    assert limit == "리스크 한도 변경: 하루 손실 한도 2% → 3%"
+
+
 def _events_since(svc, seq: int, kind: str) -> list[str]:
     with svc.sf() as s:
         return list(s.execute(select(LedgerRow.summary).where(LedgerRow.seq > seq, LedgerRow.kind == kind)).scalars())
@@ -662,7 +805,8 @@ async def test_scheduler_retries_until_the_days_bars_arrive_then_gives_up_loudly
     await scheduler.tick(kst(2026, 11, 16, 23, 30))
     assert len(calls) == 3
     errors = _events_since(svc, start, "error")
-    assert len(errors) == 1 and "2026-11-16" in errors[0] and "직접 진행" in errors[0]
+    assert len(errors) == 1 and "2026-11-16" in errors[0] and "이어서 합니다" in errors[0]
+    svc.last_error = ""
     del svc.refresh_data
 
 
@@ -699,15 +843,258 @@ async def test_scheduler_leaves_a_historical_replay_to_the_user(svc):
     del svc.refresh_data
 
 
-async def test_scheduler_does_not_auto_replay_a_long_outage(svc):
-    sim_day = await _place_sim_behind(svc, Scheduler.MAX_CATCH_UP + 2)
+async def test_scheduler_catches_up_however_long_the_outage_was(svc):
+    """2026-12-15~24 서버에서 실제로 났던 일: 6거래일 밀린 뒤 영영 진행하지 않았다."""
+    sim_day = await _place_sim_behind(svc, 12)
     svc.kv.set(CAUGHT_UP_KEY, sim_day)
     svc.refresh_data = _noop_refresh  # type: ignore[method-assign]
-    start = svc.ledger.last_seq("sim")
     await Scheduler(svc).tick(kst(2026, 11, 13, 16, 0))
-    assert svc.sim_lag() == (sim_day, Scheduler.MAX_CATCH_UP + 2)
-    assert any("이어서 진행" in e for e in _events_since(svc, start, "engine"))
+    assert svc.sim_lag() == ("2026-11-13", 0)
     del svc.refresh_data
+
+
+@pytest.mark.parametrize("now", [kst(2026, 11, 13, 20, 0), kst(2026, 11, 14, 11, 0), kst(2026, 11, 16, 8, 0)],
+                         ids=["저녁", "주말", "다음 거래일 아침"])
+async def test_scheduler_catches_up_outside_the_after_close_run(svc, now):
+    """장 마감 처리가 끝난 뒤에 서버를 다시 켜도 다음 장 마감까지 기다리지 않는다."""
+    sim_day = await _place_sim_behind(svc, 3)
+    svc.kv.set(CAUGHT_UP_KEY, sim_day)
+    svc.kv.set(SCHEDULER_DONE_KEY, "2026-11-13")
+    svc.refresh_data = _noop_refresh  # type: ignore[method-assign]
+    await Scheduler(svc).tick(now)
+    assert svc.sim_lag() == ("2026-11-13", 0)
+    del svc.refresh_data
+
+
+async def test_scheduler_does_not_catch_up_during_market_hours_or_touch_a_replay(svc):
+    sim_day = await _place_sim_behind(svc, 1)
+    svc.refresh_data = _noop_refresh  # type: ignore[method-assign]
+    scheduler = Scheduler(svc)
+    await scheduler.tick(kst(2026, 11, 14, 11, 0))  # 과거 재생 중: 하루 남았어도 장 마감 처리 밖에서는 건드리지 않는다
+    assert svc.sim_lag() == (sim_day, 1)
+    svc.kv.set(CAUGHT_UP_KEY, sim_day)
+    await scheduler.tick(kst(2026, 11, 16, 11, 0))  # 장중 일봉은 아직 바뀌는 값이다
+    assert svc.sim_lag() == (sim_day, 1)
+    del svc.refresh_data
+
+
+async def test_scheduler_starts_a_fresh_paper_account_by_itself(svc):
+    svc.kv.set("sim_start", None)  # '처음부터 다시'를 누르고 시작일을 정하지 않은 가상 계좌
+    svc.refresh_data = _noop_refresh  # type: ignore[method-assign]
+    await Scheduler(svc).tick(kst(2026, 11, 13, 16, 0))
+    assert svc.sim_lag() == ("2026-11-13", 0)
+    del svc.refresh_data
+
+
+async def test_missed_days_use_the_rules_and_only_the_latest_day_asks_the_ai(svc):
+    asked = []
+
+    async def ai(draft, st):
+        asked.append(draft.day)
+        return {}, {}
+
+    sim_day = await _place_sim_behind(svc, 4)
+    svc.kv.set(CAUGHT_UP_KEY, sim_day)
+    svc.kv.set("last_cycle:sim", {**svc.kv.get("last_cycle:sim"), "day": "2026-11-02"})  # 그날 심의도 빠져 있다: 주문할 날이 이미 지났다
+    svc.update_settings({"decider": "ai"})
+    svc._ai_decisions = ai  # type: ignore[method-assign]
+    svc.refresh_data = _noop_refresh  # type: ignore[method-assign]
+    await Scheduler(svc).tick(kst(2026, 11, 13, 16, 0))
+    assert asked == [date(2026, 11, 13)]
+    assert svc.settings().decider == "ai"
+    del svc.refresh_data, svc._ai_decisions
+
+
+async def test_a_failed_day_is_retried_later_and_does_not_skip_the_rest_of_the_evening(svc):
+    sim_day = await _place_sim_behind(svc, 2)
+    svc.kv.set(CAUGHT_UP_KEY, sim_day)
+    svc.refresh_data = _noop_refresh  # type: ignore[method-assign]
+    runs = []
+    scheduler = Scheduler(svc, maintenance=lambda now: runs.append(now) or {"integrity": "ok"})
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("디스크 오류")
+
+    svc._advance_one = broken  # type: ignore[method-assign]
+    await scheduler.tick(kst(2026, 11, 13, 16, 0))
+    assert runs and svc.sim_lag() == (sim_day, 2)
+    del svc._advance_one
+    await scheduler.tick(kst(2026, 11, 13, 16, 1))  # 1분마다 되풀이하지는 않는다
+    assert svc.sim_lag() == (sim_day, 2)
+    await scheduler.tick(kst(2026, 11, 13, 16, 20))
+    assert svc.sim_lag() == ("2026-11-13", 0)
+    svc.last_error = ""
+    del svc.refresh_data
+
+
+async def test_a_plan_lost_to_a_crash_is_made_again_the_same_evening(svc):
+    """체결과 장 마감 기록까지 끝난 뒤 심의에서 실패하면, 예전에는 다음 날 주문 계획이 통째로 없었다."""
+    svc.kv.set(CAUGHT_UP_KEY, await _place_sim_behind(svc, 1))
+    svc.refresh_data = _noop_refresh  # type: ignore[method-assign]
+    scheduler = Scheduler(svc)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("AI 응답 처리 오류")
+
+    svc._after_close = broken  # type: ignore[method-assign]
+    await scheduler.tick(kst(2026, 11, 13, 16, 0))
+    assert svc.sim_lag() == ("2026-11-13", 0) and svc.unplanned_day() == END
+    assert svc.kv.get(SCHEDULER_DONE_KEY) is None and "프로그램 오류" in svc.last_error
+    del svc._after_close
+    await scheduler.tick(kst(2026, 11, 13, 16, 20))
+    assert svc.unplanned_day() is None and svc.last_error == ""
+    assert svc.kv.get(SCHEDULER_DONE_KEY) == "2026-11-13"
+    del svc.refresh_data
+
+
+async def test_the_very_first_review_is_made_again_after_a_crash(svc):
+    svc.kv.set("sim_start", None)
+    svc.refresh_data = _noop_refresh  # type: ignore[method-assign]
+    scheduler = Scheduler(svc)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("AI 응답 처리 오류")
+
+    svc._after_close = broken  # type: ignore[method-assign]
+    await scheduler.tick(kst(2026, 11, 13, 16, 0))
+    assert svc.sim_lag() == ("2026-11-13", 0) and svc.unplanned_day() == END
+    assert svc.trading_health(kst(2026, 11, 14, 9, 0)) == "behind"
+    del svc._after_close
+    await scheduler.tick(kst(2026, 11, 13, 16, 20))
+    assert svc.unplanned_day() is None and svc.trading_health(kst(2026, 11, 14, 9, 0)) == "ok"
+    del svc.refresh_data
+
+
+async def test_an_account_from_before_reviews_were_recorded_starts_with_the_missed_days(svc):
+    await _place_sim_behind(svc, 2)
+    svc.kv.set("last_cycle:sim", None)
+    assert svc.unplanned_day() is None
+
+
+async def test_a_replay_waits_for_a_person(svc):
+    svc.sim_reset(svc.market.calendar[-30])
+    svc.start()
+    status = svc.status()
+    assert status["behind_days"] == 30 and not status["following"]  # 아직 첫날도 처리하지 않았다
+    await svc.advance(1)
+    svc.kv.set("last_cycle:sim", {**svc.kv.get("last_cycle:sim"), "day": "2026-01-02"})
+    assert svc.unplanned_day() is not None and not Scheduler(svc)._unfinished()  # 일봉을 15분마다 다시 받지 않는다
+    assert svc.trading_health(kst(2026, 11, 14, 9, 0)) == "off"
+
+
+async def test_health_tells_a_person_stopping_from_the_engine_stopping_itself(svc):
+    morning = kst(2026, 11, 14, 9, 0)
+    await _place_sim_behind(svc, 0)
+    assert svc.trading_health(morning) == "ok"
+    svc.stop()
+    assert svc.trading_health(morning) == "off"
+    cycle = svc.kv.get("last_cycle:sim")
+    svc.kv.set("last_cycle:sim", {**cycle, "breaker": {**cycle["breaker"], "halt_engine": True}})
+    assert svc.trading_health(morning) == "halted"
+    svc.kv.save_settings(svc.start().model_copy(update={"resume_check_required": True}))
+    assert svc.trading_health(morning) == "confirm"
+
+
+def test_a_new_account_is_not_behind_before_its_first_day_has_ended(svc, monkeypatch):
+    svc.kv.save_settings(EngineSettings(env="mock", decider="rules"))
+    monkeypatch.setattr(clock, "now_kst", lambda: kst(2026, 11, 13, 20, 0))  # 금요일 저녁에 처음 켰다
+    svc.start()
+    assert svc.trading_health(kst(2026, 11, 14, 9, 0)) == "ok"
+    assert svc.trading_health(kst(2026, 11, 16, 23, 30)) == "behind"
+
+
+def test_an_etf_that_was_never_downloaded_is_named(svc, monkeypatch):
+    assert svc.etf_gap() == ""
+    monkeypatch.setattr(service_module, "ETFS", (SimpleNamespace(code="069500", name="KODEX 200"),))
+    assert "KODEX 200" in svc.etf_gap()
+    svc.kv.save_settings(EngineSettings(decider="rules", state="running", etf_share=0.0))
+    assert svc.etf_gap() == ""
+
+
+def test_a_trimmed_position_stays_open_in_the_journal(svc):
+    def sell(day: int, qty: int, price: int, pnl: int) -> Fill:
+        return Fill(date(2026, 11, day), "069500", "KODEX 200", "sell", qty, price, 0, 0, "rule_exit", "c1", None, "etf_trend", pnl, pnl / (qty * 10_000), day)
+
+    with svc.sf() as s, s.begin():
+        repo.save_fill(s, "sim", Fill(date(2026, 11, 2), "069500", "KODEX 200", "buy", 10, 10_000, 0, 0, "entry_open", "c1", None, "etf_trend"))
+        repo.save_fill(s, "sim", sell(9, 3, 12_000, 6_000))
+        book = repo.load_portfolio(s, "sim", 30_000_000)
+        book.positions["069500"] = Position("069500", "KODEX 200", 7, 10_000.0, date(2026, 11, 2), "etf_trend", 1, 1.0, chain_id="c1")
+        repo.save_portfolio(s, "sim", book, 30_000_000)
+    view = views.portfolio(svc)
+    assert view["journal"][0]["sell"] is None and view["summary"]["closed_trades"] == 0 and view["summary"]["realized"] == 6_000
+    with svc.sf() as s, s.begin():
+        repo.save_fill(s, "sim", sell(12, 7, 9_000, -7_000))
+        book = repo.load_portfolio(s, "sim", 30_000_000)
+        del book.positions["069500"]
+        repo.save_portfolio(s, "sim", book, 30_000_000)
+    view = views.portfolio(svc)
+    done = view["journal"][0]["sell"]
+    assert (done["qty"], done["price"], done["pnl"], done["day"]) == (10, 9_900, -1_000, "2026-11-12")
+    assert done["pnl_pct"] == pytest.approx(-0.01) and view["summary"]["win_rate"] == 0
+
+
+async def test_missing_bars_hold_the_day_back_and_block_new_buys_when_they_never_come(svc, monkeypatch):
+    svc.kv.set(CAUGHT_UP_KEY, sim_day := await _place_sim_behind(svc, 1))
+    svc.update_settings({"automation_level": 3})
+    svc.refresh_data = _noop_refresh  # type: ignore[method-assign]
+    monkeypatch.setattr(svc, "missing_bars", lambda day: "30종목의 일봉이 아직 없습니다")
+    scheduler = Scheduler(svc)
+    await scheduler.tick(kst(2026, 11, 13, 16, 0))
+    assert svc.sim_lag() == (sim_day, 1)
+    await scheduler.tick(kst(2026, 11, 13, 23, 5))
+    assert svc.sim_lag() == ("2026-11-13", 0) and svc.unplanned_day() is None
+    assert any("일봉이 덜 들어와" in r.summary for r in svc.ledger.rows(env="sim") if r.kind == "breaker")
+    assert not [r for r in intents(svc, trade_date=date(2026, 11, 16)) if r.side == "buy"]
+    svc.last_error = ""
+    del svc.refresh_data
+
+
+def test_missing_bars_counts_only_stocks_that_traded_the_day_before(svc, monkeypatch):
+    codes = list(svc.market.stocks)
+
+    def gone(code: str, *, halted: bool) -> None:
+        monkeypatch.setitem(svc.market.stocks, code, SimpleNamespace(index_of=lambda d: None if halted or d == END else 0))
+
+    gone(codes[0], halted=False)
+    gone(codes[1], halted=True)  # 전날도 거래가 없던 종목은 세지 않는다
+    assert svc.missing_bars(END) == ""
+    with svc.sf() as s, s.begin():
+        portfolio = repo.load_portfolio(s, "sim", 30_000_000)
+        portfolio.positions[codes[0]] = Position(codes[0], "보유", 1, 1.0, END, "vcp", 1, 1.0)
+        repo.save_portfolio(s, "sim", portfolio, 30_000_000)
+    assert "보유했거나" in svc.missing_bars(END)
+    for code in codes[2:4]:
+        gone(code, halted=False)
+    with svc.sf() as s, s.begin():
+        repo.reset_env(s, "sim", 30_000_000)
+    assert svc.missing_bars(END) == "3종목의 일봉이 아직 없습니다"
+
+
+async def test_a_stopped_paper_account_still_moves_forward_without_buying(svc):
+    svc.kv.set(CAUGHT_UP_KEY, await _place_sim_behind(svc, 2))
+    svc.stop()
+    svc.refresh_data = _noop_refresh  # type: ignore[method-assign]
+    await Scheduler(svc).tick(kst(2026, 11, 13, 16, 0))
+    assert svc.sim_lag() == ("2026-11-13", 0) and rows(svc, TradeRow) == []
+    assert svc.unplanned_day() is None  # 정지한 동안은 심의를 하지 않는 것이 맞다
+    svc.start()
+    assert svc.unplanned_day() == END  # 다시 켜면 그날 저녁에 다음 날 계획을 만든다
+    await Scheduler(svc).tick(kst(2026, 11, 13, 21, 0))
+    assert svc.unplanned_day() is None
+    del svc.refresh_data
+
+
+async def test_a_plan_for_an_unexpected_holiday_moves_to_the_next_trading_day(svc, prepared):
+    _, _, _, first_buy = prepared
+    await svc.advance(1)
+    svc.decide_intent(next(r.id for r in intents(svc) if r.code == first_buy.code and r.side == "buy"), approve=True)
+    with svc.sf() as s, s.begin():
+        for row in repo.intents_for(s, "sim"):  # 계획한 날이 휴장이 되어 다음 거래일보다 앞선 날짜로 남았다
+            row.trade_date = (date.fromisoformat(row.trade_date) - timedelta(days=1)).isoformat()
+    result = await svc.advance(1)
+    assert result[0]["fills"] >= 1
+    assert not intents(svc, statuses=("approved", "pending_approval"), trade_date=first_buy.day)
 
 
 async def test_daily_maintenance_runs_once_and_its_failure_does_not_stop_trading(svc):
@@ -723,7 +1110,7 @@ async def test_daily_maintenance_runs_once_and_its_failure_does_not_stop_trading
     await scheduler.tick(kst(2026, 11, 13, 16, 0))
     await scheduler.tick(kst(2026, 11, 13, 17, 0))
     assert len(runs) == 1
-    assert any("일일 DB 점검" in e and "alphapilot-daily-x.db" in e for e in _events_since(svc, start, "engine"))
+    assert any("기록 저장 점검" in e and "alphapilot-daily-x.db" in e for e in _events_since(svc, start, "engine"))
 
     def broken(now):
         raise OSError("디스크 가득 참")
@@ -790,4 +1177,4 @@ def test_startup_repairs_settings_saved_by_an_older_version(svc):
     svc.startup()
     assert svc.kv.get("engine_settings")["ai_model"] == EngineSettings().ai_model
     assert svc.settings().decider == "rules"
-    assert any("ai_model" in e for e in _events_since(svc, start, "settings"))
+    assert any("AI 모델" in e for e in _events_since(svc, start, "settings"))

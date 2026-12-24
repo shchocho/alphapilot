@@ -252,6 +252,7 @@ class Intent:
     resends: int = 0  # 접수가 확인되지 않아 다시 보낸 횟수(한 번까지)
     filled_amount: int = 0  # 그 금액(수량 × 체결가의 합)
     exit_kind: str | None = None  # 보호 청산 사유: stop · trail_stop · target · next_open_exit · time_exit
+    resize: bool = False  # 보유 수량만 맞추는 주문(ETF 비중 맞추기): 매도는 qty주만 팔고, 매수는 이미 가진 것에 더한다
 
 
 @dataclass(slots=True)

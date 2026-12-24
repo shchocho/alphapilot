@@ -35,7 +35,7 @@ def safety_hold(seats: list[Signal]) -> str | None:
     risk = seat(seats, "risk")
     regime = seat(seats, "regime")
     if risk is not None and not risk.abstained and risk.value <= RISK_VETO:
-        return f"리스크 좌석 거부권: {risk.summary}"
+        return f"리스크 위원이 막았습니다: {risk.summary}"
     if regime is not None and regime.value < 0.0:
         return f"시장 국면이 약해 새로 사지 않습니다: {regime.summary}"
     return None
@@ -57,13 +57,13 @@ def decide_entry(code: str, name: str, seats: list[Signal], technique_name: str)
             dissent=dissent, source="rules", votes=tally,
         )
     return Decision(code, name, "entry", "HOLD", conviction_for(score),
-                    thesis=f"좌석 의견 종합 {score:+.2f}로 매수 기준 {BUY_THRESHOLD:+.2f}에 못 미칩니다",
+                    thesis=f"위원 의견 평균 {score:+.2f}가 매수 기준 {BUY_THRESHOLD:+.2f}보다 낮습니다",
                     dissent=dissent, source="rules", votes=tally)
 
 
 def decide_regime_free_entry(
     code: str, name: str, seats: list[Signal], technique_name: str, *,
-    note: str = "국면이 막힌 날은 좌석 평균 0 이상만 후보",
+    note: str = "시장이 약한 날은 위원 의견 평균 0 이상만",
     invalidation: str = "종가가 전날보다 오르면 다음 날 시가 청산, 최대 보유일·비상 손절",
 ) -> Decision:
     """국면과 따로 움직이는 기법(과매도 반등)의 매수 결론. 떨어질 때 사는 기법이라 추세·국면 좌석은 늘 약세로 보이므로
@@ -84,8 +84,8 @@ def decide_holding(code: str, name: str, seats: list[Signal], exit_signals: list
                         source="rules", votes=tally)
     if score <= SELL_THRESHOLD:
         return Decision(code, name, "holding", "SELL", "medium",
-                        thesis=f"좌석 의견 종합 {score:+.2f}로 약세. " + _sentence(seats, "bearish"),
+                        thesis=f"위원 의견 평균 {score:+.2f}가 매도 기준 {SELL_THRESHOLD:+.2f} 이하입니다. " + _sentence(seats, "bearish"),
                         dissent=_sentence(seats, "bullish"), source="rules", votes=tally)
     return Decision(code, name, "holding", "HOLD", conviction_for(max(score, 0.0)),
-                    thesis=f"좌석 의견 종합 {score:+.2f}. 보유 유지", dissent=_sentence(seats, "bearish"),
+                    thesis=f"위원 의견 평균 {score:+.2f}. 계속 듭니다", dissent=_sentence(seats, "bearish"),
                     source="rules", votes=tally)

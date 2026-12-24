@@ -2,7 +2,7 @@
 
 - 공식 SDK(anthropic)만 쓴다.
 - 구조화 출력(output_config.format)으로 JSON 스키마를 강제하고, 받은 뒤에도 다시 검증한다.
-- 거절(stop_reason == "refusal")·잘림(max_tokens)·오류는 모두 호출한 쪽에서 '보류'로 처리한다.
+- 거절(stop_reason == "refusal")·잘림(max_tokens)·형식 불일치(schema_enforcement_failed)·오류는 모두 호출한 쪽에서 '보류'로 처리한다.
 - 비용은 응답의 usage로 추정한다(실제 청구액은 Anthropic 콘솔이 기준).
 """
 
@@ -11,16 +11,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-DEFAULT_MODEL = "claude-opus-5-5"
-SELECTABLE_MODELS: tuple[str, ...] = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2")
+DEFAULT_MODEL = "claude-opus-5-6"  # 입력을 30일 보관하는 조건으로만 쓸 수 있다. 보관을 끈 조직은 5.5를 고른다
+SELECTABLE_MODELS: tuple[str, ...] = ("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5")
 MODEL_LABELS: dict[str, str] = {
-    "claude-opus-5-5": "Claude Opus 5.5 (기본)",
-    "claude-sonnet-5-5": "Claude Sonnet 5.5 (더 빠르고 저렴)",
+    "claude-opus-5-6": "Claude Opus 5.6 (기본)",
+    "claude-sonnet-5-6": "Claude Sonnet 5.6 (절반 값)",
     "claude-haiku-5-5": "Claude Haiku 5.5 (가장 저렴)",
-    "claude-fable-5-2": "Claude Fable 5.2 (가장 강력, 가장 비쌈)",
+    "claude-fable-5-2": "Claude Fable 5.2 (두 배 값)",
+    "claude-opus-5-5": "Claude Opus 5.5 (이전 버전)",
+    "claude-sonnet-5-5": "Claude Sonnet 5.5 (이전 버전)",
 }
-# 100만 토큰당 달러 (입력, 출력, 캐시 읽기). 2026-11 기준 공개 가격이며 바뀔 수 있다.
+# 100만 토큰당 달러 (입력, 출력, 캐시 읽기). 2026-12 기준 공개 가격이며 바뀔 수 있다.
 PRICES: dict[str, tuple[float, float, float]] = {
+    "claude-opus-5-6": (4.00, 20.00, 0.20),
+    "claude-sonnet-5-6": (2.00, 10.00, 0.10),
     "claude-opus-5-5": (4.00, 20.00, 0.20),
     "claude-sonnet-5-5": (2.00, 10.00, 0.10),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
@@ -28,9 +32,15 @@ PRICES: dict[str, tuple[float, float, float]] = {
 }
 CACHE_WRITE_MULTIPLIER = 1.25
 # 서버 측 거절 대체(fallback)를 지원하는 모델. 거절되면 같은 호출 안에서 다른 모델이 이어받는다.
-FALLBACK_MODELS = frozenset({"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"})
+FALLBACK_MODELS = frozenset(SELECTABLE_MODELS) - {"claude-haiku-5-5"}
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 EFFORTS: tuple[str, ...] = ("low", "medium", "high")
+# 끝까지 오지 않은 응답: 멈춘 까닭 → (LlmError.kind, 설명)
+STOP_ERRORS: dict[str, tuple[str, str]] = {
+    "refusal": ("refusal", "Claude가 응답을 거절했습니다"),
+    "max_tokens": ("truncated", "Claude 응답이 길이 제한에 걸려 잘렸습니다"),
+    "schema_enforcement_failed": ("invalid_output", "Claude 응답이 정해진 형식에 맞지 않습니다"),
+}
 
 
 async def close_llm(llm: object) -> None:
@@ -128,7 +138,9 @@ class AnthropicLlm:
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
             raise LlmError("auth", "Claude API 키가 올바르지 않거나 권한이 없습니다") from exc
         except anthropic.APIStatusError as exc:
-            raise LlmError("api", f"Claude API 오류 (HTTP {exc.status_code})") from exc
+            body = exc.body if isinstance(exc.body, dict) else {}
+            detail = str((body.get("error") or {}).get("message", ""))[:200]
+            raise LlmError("api", f"Claude API 오류 (HTTP {exc.status_code}{': ' + detail if detail else ''})") from exc
         except anthropic.APIConnectionError as exc:
             raise LlmError("api", "Claude API에 연결하지 못했습니다") from exc
 
@@ -139,13 +151,9 @@ class AnthropicLlm:
             cache_read_tokens=getattr(response.usage, "cache_read_input_tokens", 0) or 0,
             cache_write_tokens=getattr(response.usage, "cache_creation_input_tokens", 0) or 0,
         )
-        if response.stop_reason == "refusal":
-            error = LlmError("refusal", "Claude가 응답을 거절했습니다")
+        if response.stop_reason != "end_turn":
+            error = LlmError(*STOP_ERRORS.get(response.stop_reason, ("api", f"Claude 응답이 끝까지 오지 않았습니다({response.stop_reason})")))
             error.usage = usage  # type: ignore[attr-defined]
             raise error
-        if response.stop_reason == "max_tokens":
-            error = LlmError("truncated", "Claude 응답이 길이 제한에 걸려 잘렸습니다")
-            error.usage = usage  # type: ignore[attr-defined]
-            raise error
-        text = next((block.text for block in response.content if block.type == "text"), "")
-        return LlmResult(text=text, usage=usage)
+        texts = [block.text for block in response.content if block.type == "text"]
+        return LlmResult(text=texts[-1] if texts else "", usage=usage)

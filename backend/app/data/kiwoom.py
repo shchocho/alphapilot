@@ -22,7 +22,7 @@ import pandas as pd
 from app.broker.base import Quote
 from app.broker.kiwoom.broker import INDEX_CODES, KiwoomBroker
 from app.broker.kiwoom.client import KiwoomClient
-from app.broker.kiwoom.errors import KiwoomError
+from app.broker.kiwoom.errors import KiwoomAuthError, KiwoomError
 from app.config import Settings
 from app.data.provider import DailyBarProvider
 
@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 class KiwoomProvider:
     FAILURES_BEFORE_PAUSE = 3
     PAUSE_SECONDS = 600.0  # 연달아 실패하면 이만큼 키움을 쉬고 fallback으로 받는다
+    AUTH_PAUSE_SECONDS = 3600.0  # 키를 거부당하면 바로 이만큼 쉰다. 키를 바꾸면 곧바로 다시 쓴다
     CALL_TIMEOUT = 60.0
 
     def __init__(self, config: Settings, fallback: DailyBarProvider) -> None:
@@ -41,6 +42,18 @@ class KiwoomProvider:
         self._brokers: dict[str, tuple[tuple[str, str, str], KiwoomBroker]] = {}  # 환경 → (키, 브로커)
         self._failures = 0
         self._paused_until = 0.0
+        self._rejected: tuple[tuple[str, str, str], str] | None = None  # (거부된 키, 키움이 준 까닭)
+
+    @property
+    def auth_error(self) -> str:
+        """지금 쓰는 키를 키움이 거부했으면 그 까닭. 괜찮으면 빈 글."""
+        return self._rejected[1] if self._rejected is not None and self._rejected[0] == self._keys() else ""
+
+    def rejected(self, env: str) -> str:
+        """키움이 이 환경의 키를 거부했으면 그 까닭. 키를 바꿨거나 아직 물어보지 않았으면 빈 글."""
+        cached = self._brokers.get(env)
+        current = cached is not None and cached[0] == (env, *self._config.kiwoom_keys(env))  # type: ignore[arg-type]
+        return cached[1].client.auth_error if cached is not None and current else ""
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -57,7 +70,9 @@ class KiwoomProvider:
         return None
 
     def _available(self) -> bool:
-        return self._keys() is not None and time.monotonic() >= self._paused_until
+        keys = self._keys()
+        changed = self._rejected is not None and self._rejected[0] != keys
+        return keys is not None and (changed or time.monotonic() >= self._paused_until)
 
     async def broker_for(self, env: str) -> KiwoomBroker:
         """그 환경 키로 된 브로커. 설정 화면에서 키를 바꾸면 클라이언트를 새로 만든다."""
@@ -75,6 +90,11 @@ class KiwoomProvider:
         return await self.broker_for(keys[0])
 
     def _failed(self, what: str, exc: BaseException) -> None:
+        if isinstance(exc, KiwoomAuthError) and (keys := self._keys()) is not None:
+            self._rejected = (keys, f"{exc}{' ' + exc.hint if exc.hint else ''}")
+            self._failures, self._paused_until = 0, time.monotonic() + self.AUTH_PAUSE_SECONDS
+            log.warning("키움이 앱키를 거부해 %d분 동안 %s(으)로 받습니다: %s", self.AUTH_PAUSE_SECONDS // 60, self._fallback.name, exc)
+            return
         self._failures += 1
         log.warning("키움 시세 실패(%s): %s: %s", what, type(exc).__name__, exc)
         if self._failures >= self.FAILURES_BEFORE_PAUSE:
@@ -94,7 +114,7 @@ class KiwoomProvider:
             future = asyncio.run_coroutine_threadsafe(self._daily(code, count), self._loop)
             try:
                 bars = future.result(self.CALL_TIMEOUT)
-                self._failures = 0
+                self._failures, self._rejected = 0, None
                 if not bars.empty:
                     return bars
             except (KiwoomError, httpx.HTTPError, TimeoutError) as exc:
@@ -103,13 +123,17 @@ class KiwoomProvider:
         return self._fallback.daily_bars(code, count)
 
     async def quotes(self, codes: list[str]) -> dict[str, Quote]:
-        """장중 현재가. 키가 없거나 쉬는 중이면 빈 dict(네이버로는 받지 않는다)."""
-        if not self._available():
+        """장중 현재가. 키가 없으면 빈 dict(네이버로는 받지 않는다). 쉬는 중이거나 한 종목도 못 받으면 오류를 올린다."""
+        if self._keys() is None:
             return {}
+        if not self._available():
+            raise KiwoomError(self.auth_error or "키움 시세가 연달아 실패해 잠시 쉬는 중입니다")
         try:
             found = await (await self._current_broker()).quotes(codes)
         except (KiwoomError, httpx.HTTPError) as exc:
             self._failed("현재가", exc)
             raise
-        self._failures = 0
+        if not found:
+            raise KiwoomError("현재가를 한 종목도 받지 못했습니다")
+        self._failures, self._rejected = 0, None
         return found

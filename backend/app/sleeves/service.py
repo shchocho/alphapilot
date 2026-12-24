@@ -23,7 +23,7 @@ from app.committee.rules_committee import conviction_for
 from app.core.clock import now_kst
 from app.core.models import CONVICTION_LABEL, StockInfo
 from app.data.store import FULL_HISTORY_BARS
-from app.data.universe import load_universe, universe_map
+from app.data.universe import universe_map
 from app.engine.core import Event
 from app.engine.service import BudgetGuard, EngineError, EngineService
 from app.indicators.features import Market, build_market
@@ -148,11 +148,22 @@ def _rules_thesis(a: logic.Assessment, action: str, allow_new_buys: bool) -> str
     picked = sorted((s for s in a.seats if not s.abstained), key=lambda s: abs(s.value) * s.confidence, reverse=True)[:3]
     reasons = " · ".join(f"{s.label}: {s.summary}" for s in picked if s.summary)
     tail = " 시장 국면이 신규 매수를 막고 있어 더 모으기 대신 평소 금액만 모읍니다." if not allow_new_buys and action == "BUY" and a.score >= logic.MORE_AT else ""
-    return f"좌석 종합 {a.score:+.2f} → {logic.ACTION_LABELS[action]}.{tail} {reasons}".strip()
+    return f"위원 의견 평균 {a.score:+.2f} → {logic.ACTION_LABELS[action]}.{tail} {reasons}".strip()
 
 
 def _seat_brief(a: logic.Assessment) -> list[dict[str, Any]]:
     return [{"label": s.label, "stance": s.stance, "value": round(s.value, 2), "summary": s.summary} for s in a.seats]
+
+
+def _with_amount(raw: str, cfg: SleeveConfig, delta: int) -> str:
+    """배정 금액이 delta만큼 바뀐 장부(JSON). 알림만 바구니의 장부는 배정 금액을 그대로 따른다."""
+    book = logic.Book.from_dict(json.loads(raw))
+    if cfg.mode == "alert":
+        book.cash = book.contributed = cfg.amount
+    else:
+        book.cash += delta
+        book.contributed += delta
+    return json.dumps(book.to_dict())
 
 
 class SleeveService:
@@ -259,16 +270,13 @@ class SleeveService:
                         book_row.state, book_row.snapshot, book_row.closed, book_row.updated_at = state, None, False, stamp
                     continue
                 assert o_cfg is not None and book_row is not None
-                book = logic.Book.from_dict(json.loads(book_row.state))
                 delta = sl.amount - o_cfg.amount
-                if sl.mode == "alert":
-                    book.cash, book.contributed = sl.amount, sl.amount
-                elif delta:
-                    book.cash += delta
-                    book.contributed += delta
+                if sl.mode == "paper" and delta:
                     s.add(SleeveTradeRow(sleeve_id=sl.id, rev=rev, d=day.isoformat(), kind="deposit" if delta > 0 else "withdraw",
                                          amount=abs(delta), created_at=stamp))
-                book_row.state, book_row.updated_at = json.dumps(book.to_dict()), stamp
+                book_row.state, book_row.updated_at = _with_amount(book_row.state, sl, delta), stamp
+                if book_row.snapshot:  # 같은 날 다시 심의하면 이 장부로 되돌아간다. 여기에도 적지 않으면 방금 넣은 돈이 사라진다
+                    book_row.snapshot = _with_amount(book_row.snapshot, sl, delta)
         self.svc.log_event(self.svc.settings().env, Event("sleeve", f"운용 계획 r{rev} 저장: " + " · ".join(changes),
                                                      payload={"rev": rev, "note": note, "restored_from": restored_from}), day=day)
         self.svc.bus.publish("sleeves")
@@ -299,9 +307,8 @@ class SleeveService:
         key = (id(base), tuple(outside))
         if self._market is not None and self._market[0] == key:
             return self._market[1]
-        universe = [s.code for s in load_universe()]
-        bars, index_bars = self.svc.load_bars(universe + outside)
-        info = dict(universe_map())
+        bars, index_bars = self.svc.load_bars([*base.stocks, *outside])
+        info = dict(base.info)
         names = self._names()
         for code in outside:
             name, kind = names.get(code, (code, "stock"))
@@ -369,6 +376,12 @@ class SleeveService:
                 out.append(sl.id)
         return out
 
+    def _targets(self, plan: PlanConfig, due: list[str], force: bool, sleeve_ids: list[str] | None) -> list[SleeveConfig]:
+        """이번에 심의할 바구니. '모두 팔기' 주문이 기다리는 바구니는 뺀다: 다시 심의하면 그 주문이 새 판단으로 바뀐다."""
+        with self.sf() as s:
+            leaving = set(s.execute(select(SleeveOrderRow.sleeve_id).where(SleeveOrderRow.status == "pending", SleeveOrderRow.signal_id == "")).scalars())
+        return [sl for sl in plan.sleeves if (sl.id in due or force) and sl.id not in leaving and (sleeve_ids is None or sl.id in sleeve_ids)]
+
     def _load_books(self) -> dict[str, logic.Book]:
         with self.sf() as s:
             return {sid: logic.Book.from_dict(json.loads(row.state)) for sid, row in self._books(s).items() if not row.closed}
@@ -384,7 +397,7 @@ class SleeveService:
             return {**base, "day": None, "due": [], "targets": [], "calls": 0, "est_usd": 0.0}
         day = market.last_day()
         due = self._due(cur[1], day, self._load_books())
-        targets = [sl for sl in cur[1].sleeves if (sl.id in due or force) and (sleeve_ids is None or sl.id in sleeve_ids)]
+        targets = self._targets(cur[1], due, force, sleeve_ids)
         calls = 0
         for sl in targets:
             if sl.decider == "ai":
@@ -419,10 +432,10 @@ class SleeveService:
         fills = self.settle(market)
         books = self._load_books()
         due = self._due(plan, day, books)
-        targets = [sl for sl in plan.sleeves if (sl.id in due or force) and (sleeve_ids is None or sl.id in sleeve_ids)]
+        targets = self._targets(plan, due, force, sleeve_ids)
         if not targets:
             return {"run_id": None, "as_of": day.isoformat(), "rev": rev_row.rev, "sleeves": [], "fills": fills,
-                    "message": "심의할 차례가 된 바구니가 없습니다"}
+                    "message": "심의할 바구니가 없습니다. 아직 차례가 아니거나 '모두 팔기' 주문이 기다리는 중입니다"}
 
         run_id = _new_id(n=12)
         # 같은 날 다시 돌리면 앞선 결과를 되돌린다(장부는 그날 심의 직전으로, 신호·대기 주문은 교체됨으로)

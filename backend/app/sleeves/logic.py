@@ -55,7 +55,7 @@ def branch_reason(score: float, holding: bool, pnl_pct: float) -> str | None:
     """규칙 결론이 애매하면 그 이유. 아니면 None."""
     for threshold, name in ((MORE_AT, "더 모으기"), (BUY_AT, "모으기"), (TRIM_AT, "줄이기")):
         if abs(score - threshold) < BRANCH_MARGIN:
-            return f"좌석 종합 {score:+.2f}이 {name} 문턱({threshold:+.2f})에 가깝습니다"
+            return f"위원 의견 평균 {score:+.2f}이 {name} 기준({threshold:+.2f})에 가깝습니다"
     if holding and pnl_pct <= BRANCH_LOSS:
         return f"보유 손실이 {pnl_pct * 100:.1f}%입니다"
     return None

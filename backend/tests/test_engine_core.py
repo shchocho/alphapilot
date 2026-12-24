@@ -5,8 +5,8 @@ import pytest
 
 from app.backtest import metrics
 from app.backtest.runner import run_backtest
-from app.core.models import Decision, Fill, Portfolio, Position, StockInfo
 from app.committee.seats import blend
+from app.core.models import Decision, Fill, Portfolio, Position, StockInfo
 from app.data.sample import SampleProvider
 from app.engine.core import (
     EngineConfig,
@@ -265,7 +265,7 @@ def test_on_a_closed_regime_day_a_rebound_with_bearish_seats_is_skipped_and_logg
     draft = draft_for(market, regime, portfolio, cfg)
     assert draft.candidates == [] and draft.signalled == 1
     [(info, technique, why)] = draft.precheck_blocked
-    assert (info.code, technique) == (CODE, "과매도 반등") and "좌석 평균" in why
+    assert (info.code, technique) == (CODE, "과매도 반등") and "위원 의견 평균" in why
     result = finalize_cycle(draft, *rules_decisions(draft), portfolio, cfg)
     assert result.intents == [] and [e.kind for e in result.events].count("precheck") == 1
 
@@ -493,3 +493,18 @@ def test_monthly_returns_use_month_end_values():
     dates = [date(2026, 1, 30), date(2026, 2, 2), date(2026, 2, 27), date(2026, 3, 2)]
     rows = metrics.monthly_returns(dates, [100.0, 104.0, 110.0, 99.0])
     assert [(r["month"], round(r["ret"], 4)) for r in rows] == [(1, 0.0), (2, 0.1), (3, -0.1)]
+
+
+def test_a_stock_too_expensive_for_the_account_does_not_take_a_review_slot():
+    # 한 자리뿐인 심의를 비싼 종목이 차지하면, 살 수 있는 종목이 있는데도 아무것도 사지 못한다
+    bars = {CODE: leader_bars(scale=8.0), "000002": leader_bars()}
+    market, regime, portfolio = cycle_inputs(bars, cash=100_000_000)
+    price = {c: market.stocks[c].close[-1] for c in bars}
+    one_slot = EngineConfig(enabled_techniques=ONLY_CANSLIM, max_candidates=1)
+    assert len(draft_for(market, regime, portfolio, one_slot).candidates) == 1
+
+    cash = int(price["000002"] * 20)  # 한 종목 10% 한도로 싼 종목은 2주까지, 비싼 종목은 한 주도 못 산다
+    small = Portfolio(cash=cash, peak_equity=float(cash))
+    draft = draft_for(market, regime, small, one_slot)
+    assert [c.info.code for c in draft.candidates] == ["000002"]
+    assert draft.candidates[0].max_qty["very_high"] >= 1
