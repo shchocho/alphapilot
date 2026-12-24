@@ -6,10 +6,11 @@ import { Bot, ChevronDown, Ellipsis, FlaskConical, Gavel, LayoutDashboard, LogOu
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { toast } from "sonner";
-import { Badge, Button, cx, Field, Modal, Notice, Spinner, Stone, TextInput, type Tone } from "@/components/ui";
-import { api } from "@/lib/api";
-import { dayLabel, duration, pct } from "@/lib/format";
-import { notifyError, refreshAll, useLiveEvents, useStatus } from "@/lib/queries";
+import { Badge, Button, cx, ErrorState, Field, Modal, Notice, Spinner, Stone, TextInput, type Tone } from "@/components/ui";
+import { api, ApiError, errorMessage } from "@/lib/api";
+import { dayLabel, duration, num, pct, sentence } from "@/lib/format";
+import { REGIME_CLOSED } from "@/lib/labels";
+import { notifyError, refreshAll, retryStale, useLiveEvents, useStaleData, useStatus } from "@/lib/queries";
 import { useElevated } from "@/lib/stepup";
 import { useTheme, type ThemeChoice } from "@/lib/theme";
 import type { Status } from "@/lib/types";
@@ -52,6 +53,7 @@ const PHASE_LABEL: Record<Status["session"]["phase"], string> = {
 
 export function Shell({ children }: { children: ReactNode }) {
   const status = useStatus();
+  const stale = useStaleData();
   useLiveEvents(true);
   const s = status.data;
 
@@ -62,8 +64,27 @@ export function Shell({ children }: { children: ReactNode }) {
       </a>
       <Rail status={s} />
       <div className="lg:pl-50">
-        <StatusBar status={s} />
+        <StatusBar status={s} offline={status.isError} />
         <main id="main" tabIndex={-1} className="mx-auto max-w-wide px-4 pt-4 pb-24 outline-none lg:px-6 lg:pb-10">
+          {status.isError && (
+            <div className="mb-4">
+              <ErrorState
+                message={
+                  s
+                    ? `서버와 연결이 끊겼습니다. 지금 보이는 값은 ${new Date(status.dataUpdatedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })}에 받은 것입니다. 20초마다 다시 연결합니다.`
+                    : "서버에 연결하지 못했습니다. 20초마다 다시 연결합니다."
+                }
+                onRetry={() => void status.refetch()}
+              />
+            </div>
+          )}
+          {stale && !status.isError && (
+            <div className="mb-4">
+              <Notice tone="warning" action={<Button size="sm" variant="outline" onClick={retryStale}>다시 받기</Button>}>
+                이 화면의 값 일부를 새로 받지 못했습니다. 지금 보이는 값은 조금 전 것일 수 있습니다. 20초마다 다시 받습니다.
+              </Notice>
+            </div>
+          )}
           {s && <GlobalNotices status={s} />}
           {children}
         </main>
@@ -116,7 +137,13 @@ function Rail({ status }: { status: Status | undefined }) {
       <div className="space-y-3 border-t border-on-rail/20 p-3">
         {status && (
           <p className="num px-3 text-caption text-on-rail">
-            {status.broker.kind === "kiwoom" ? "키움증권 연결됨" : status.broker.mock_keys || status.broker.live_keys ? "키움 키 등록됨 · 지금은 가상 계좌" : "증권사 연결 전 · 가상 계좌"}
+            {status.broker.auth_error
+              ? "키움이 앱키를 거부함"
+              : status.env !== "sim"
+                ? `키움 ${status.env_label} 환경`
+                : status.broker.mock_keys || status.broker.live_keys
+                  ? "키움 키 등록됨 · 지금은 가상 계좌"
+                  : "증권사 연결 전 · 가상 계좌"}
             {status.data_day && (
               <>
                 <br />
@@ -188,12 +215,18 @@ const MODE_TONE: Record<Status["env"], Tone> = { sim: "neutral", mock: "outline"
 // 엔진 상태도 기보의 돌로: 가동 중이면 검은 돌(두는 중), 일시정지·정지면 흰 돌(두지 않음)
 const STATE_STONE: Record<Status["state"], "black" | "white"> = { running: "black", paused: "white", stopped: "white" };
 
-function StatusBar({ status }: { status: Status | undefined }) {
+function StatusBar({ status, offline }: { status: Status | undefined; offline: boolean }) {
   const { readOnly } = useAuth();
+  const cut = (
+    <span className="flex shrink-0 items-center gap-2 text-body-sm font-semibold text-ink">
+      <TriangleAlert aria-hidden className="size-4 text-danger" />
+      연결 끊김
+    </span>
+  );
   if (!status) {
     return (
       <div className="sticky top-0 z-(--z-sticky) flex h-12 items-center border-b border-divider bg-canvas px-4">
-        <div className="skeleton h-5 w-56" />
+        {offline ? cut : <div className="skeleton h-5 w-56" />}
       </div>
     );
   }
@@ -206,12 +239,16 @@ function StatusBar({ status }: { status: Status | undefined }) {
       </Badge>
 
       {/* 엔진 상태는 띠에서 가장 늦게 잘려야 한다. 짧은 상태 이름은 줄이지 않고, 길 수 있는 처리 중 문구만 말줄임한다. */}
-      <span className={cx("flex items-center gap-2 font-semibold text-ink", status.busy ? "min-w-0" : "shrink-0")} aria-live="polite">
-        {status.busy ? <Spinner className="shrink-0 text-ink-secondary" /> : <Stone kind={STATE_STONE[status.state]} size="xs" />}
-        <span className="truncate" title={status.busy || undefined}>
-          {status.busy || status.state_label}
+      {offline ? (
+        cut
+      ) : (
+        <span className={cx("flex items-center gap-2 font-semibold text-ink", status.busy ? "min-w-0" : "shrink-0")} aria-live="polite">
+          {status.busy ? <Spinner className="shrink-0 text-ink-secondary" /> : <Stone kind={STATE_STONE[status.state]} size="xs" />}
+          <span className="truncate" title={status.busy || undefined}>
+            {status.busy || status.state_label}
+          </span>
         </span>
-      </span>
+      )}
 
       {/* 자리가 모자라면 기준일 글자가 먼저 말줄임된다(엔진 상태·한도·멈추기는 줄이지 않는다) */}
       <span className="num hidden min-w-0 truncate text-ink-secondary md:inline">
@@ -233,19 +270,19 @@ function StatusBar({ status }: { status: Status | undefined }) {
       </span>
 
       {status.regime && (
-        // 형세: 검은 돌 = 신규 매수 열림, 흰 돌 = 막힘(반등 후보만). 1400px 미만에서는 기준일을 자르지 않도록 숨기고 관제 제목 아래 줄이 대신한다
+        // 형세: 검은 돌 = 신규 매수 열림, 흰 돌 = 막힘. 1400px 미만에서는 기준일을 자르지 않도록 숨기고 관제 제목 아래 줄이 대신한다
         <span className="num hidden shrink-0 items-center gap-2 text-ink-secondary min-[1400px]:flex">
           <Stone kind={status.regime.allow_new_buys ? "black" : "white"} size="xs" />
           <span>
             형세 {status.regime.label} <span className="font-semibold text-ink">{Math.round(status.regime.score)}</span> ·{" "}
-            {status.regime.allow_new_buys ? <>신규 매수 열림 · 비중 상한 {pct(status.regime.exposure_cap, 0, false)}</> : "신규 매수 막힘 · 반등 후보만"}
+            {status.regime.allow_new_buys ? <>신규 매수 열림 · 비중 상한 {pct(status.regime.exposure_cap, 0, false)}</> : REGIME_CLOSED}
           </span>
         </span>
       )}
 
       <span className="flex-1" />
 
-      <span className="hidden shrink-0 items-center gap-2 text-ink-secondary lg:flex" title="오늘 손실이 한도에 닿으면 새 매수를 멈춥니다">
+      <span className="hidden shrink-0 items-center gap-2 text-ink-secondary lg:flex" title="손실이 한도에 닿으면 새로 사지 않습니다">
         {/* 1024~1279px(내비가 있는 좁은 넓이)에서는 줄인 이름으로 기준일 자리를 남긴다 */}
         <span className="xl:hidden">손실 한도</span>
         <span className="hidden xl:inline">오늘 손실 한도</span>
@@ -277,19 +314,27 @@ function EngineControl({ status }: { status: Status }) {
   const elevated = useElevated();
   const [busy, setBusy] = useState(false);
   const [liquidateOpen, setLiquidateOpen] = useState(false);
+  const [stopOpen, setStopOpen] = useState(false);
 
-  const act = async (path: string, done: string, body: unknown = {}) => {
+  /** 실패하면 그 오류를 돌려준다. 단추는 알림으로, 대화상자는 창 안에 보인다. */
+  const act = async (path: string, done: string, body: unknown = {}): Promise<unknown> => {
     setBusy(true);
     try {
       await elevated(() => api.post(path, body));
       toast.success(done);
       refreshAll();
+      return null;
     } catch (e) {
-      notifyError(e);
+      return e;
     } finally {
       setBusy(false);
     }
   };
+  const tap = async (path: string, done: string) => {
+    const error = await act(path, done);
+    if (error) notifyError(error);
+  };
+  const stop = () => act("/api/engine/stop", status.open_plans > 0 ? `정지했습니다. 계획 ${num(status.open_plans)}건을 취소했습니다` : "정지했습니다");
 
   // 키보드로 옮겨 간 항목은 채움(1.2:1)만으로는 안 보여서 포커스 링을 함께 그린다. 마우스로 가리킬 때는 채움만.
   const item = "flex min-h-11 cursor-pointer flex-col justify-center rounded-md px-3 py-2 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus focus-visible:outline-solid data-[highlighted]:bg-secondary";
@@ -328,7 +373,7 @@ function EngineControl({ status }: { status: Status }) {
     >
       {/* 상태 띠의 조작은 모든 화면에 붙어 있어 secondary로 둔다. 화면마다 primary는 그 화면의 행동(승인 등)에 남긴다. */}
       {status.state !== "running" && (
-        <Button size="sm" busy={busy} icon={<Play aria-hidden className="size-4" />} onClick={() => void act("/api/engine/start", "엔진을 켰습니다")}>
+        <Button size="sm" busy={busy} icon={<Play aria-hidden className="size-4" />} onClick={() => void tap("/api/engine/start", "엔진을 켰습니다")}>
           {status.state === "paused" ? "다시 가동" : "엔진 켜기"}
         </Button>
       )}
@@ -354,20 +399,30 @@ function EngineControl({ status }: { status: Status }) {
               className="z-(--z-dropdown) w-72 rounded-lg bg-surface-raised p-1 text-body-sm shadow-2 data-[state=open]:enter-fade"
             >
               {status.state === "running" && (
-                <Menu.Item className={item} onSelect={() => void act("/api/engine/pause", "일시정지했습니다. 새 매수만 멈춥니다")}>
+                <Menu.Item className={item} onSelect={() => void tap("/api/engine/pause", "일시정지했습니다. 새로 사지 않습니다")}>
                   <span className="flex items-center gap-2 font-semibold text-ink">
                     <Pause aria-hidden className="size-4" />
                     일시정지
                   </span>
-                  <span className="text-label text-ink-muted">새 매수만 멈춥니다. 보유와 손절·익절은 그대로 둡니다.</span>
+                  <span className="text-label text-ink-muted">새로 사지 않습니다. 승인한 매수도 주문할 때가 되면 취소됩니다. 손절·익절은 계속 작동합니다.</span>
                 </Menu.Item>
               )}
-              <Menu.Item className={item} onSelect={() => void act("/api/engine/stop", "정지했습니다. 실행 전 주문 계획을 취소했습니다")}>
+              <Menu.Item
+                className={item}
+                onSelect={() => {
+                  if (status.open_plans === 0) {
+                    void stop().then((error) => error && notifyError(error));
+                    return;
+                  }
+                  openingDialog.current = true;
+                  setStopOpen(true);
+                }}
+              >
                 <span className="flex items-center gap-2 font-semibold text-ink">
                   <Square aria-hidden className="size-4" />
                   정지
                 </span>
-                <span className="text-label text-ink-muted">새 주문을 멈추고 실행 전 계획을 취소합니다. 보유와 손절·익절은 유지합니다.</span>
+                <span className="text-label text-ink-muted">아직 안 나간 계획을 모두 취소합니다. 매도 계획도 취소됩니다. 손절·익절은 계속 작동합니다.</span>
               </Menu.Item>
               <Menu.Separator className="my-1 h-px bg-divider" />
               <Menu.Item
@@ -381,52 +436,92 @@ function EngineControl({ status }: { status: Status }) {
                   <TriangleAlert aria-hidden className="size-4" />
                   전량 매도 후 정지
                 </span>
-                <span className="text-label text-ink-muted">보유 종목을 모두 다음 거래일 시가에 파는 계획을 만들고 정지합니다.</span>
+                <span className="text-label text-ink-muted">보유 종목을 모두 팔고 정지합니다. 장중에는 바로 팝니다.</span>
               </Menu.Item>
             </Menu.Content>
           </Menu.Portal>
         </Menu.Root>
       )}
-      <LiquidateDialog
+      <ConfirmDialog
+        open={stopOpen}
+        onOpenChange={setStopOpen}
+        returnFocus={() => box.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")}
+        title="엔진 정지"
+        description={`아직 안 나간 계획 ${num(status.open_plans)}건을 모두 취소합니다. 매도 계획도 취소됩니다. 취소한 계획은 되살릴 수 없습니다. 손절·익절은 계속 작동합니다.`}
+        action={`계획 ${num(status.open_plans)}건 취소하고 정지`}
+        onConfirm={stop}
+      />
+      <ConfirmDialog
         open={liquidateOpen}
         onOpenChange={setLiquidateOpen}
         returnFocus={() => box.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")}
-        onConfirm={(text) => act("/api/engine/liquidate", "전량 매도 계획을 만들고 정지했습니다", { confirm: text })}
+        title="전량 매도 후 정지"
+        description={
+          status.env === "sim"
+            ? "보유한 종목을 모두 다음 거래일 시가에 팔고 엔진을 정지합니다. 누른 뒤에는 되돌릴 수 없습니다."
+            : "보유한 종목을 모두 팔고 엔진을 정지합니다. 장중에 누르면 1분쯤 안에 시장가로 팝니다. 장이 끝난 뒤에는 다음 거래일 장이 열릴 때 팝니다. 누른 뒤에는 되돌릴 수 없습니다."
+        }
+        phrase="전량 매도"
+        action="전량 매도하고 정지"
+        onConfirm={(text) => act("/api/engine/liquidate", "전량 매도를 예약하고 정지했습니다", { confirm: text })}
       />
     </div>
   );
 }
 
-function LiquidateDialog({ open, onOpenChange, onConfirm, returnFocus }: { open: boolean; onOpenChange: (open: boolean) => void; onConfirm: (text: string) => Promise<void>; returnFocus: () => HTMLElement | null | undefined }) {
+interface ConfirmDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description: string;
+  action: string;
+  /** 있으면 이 문구를 그대로 입력해야 누를 수 있다 */
+  phrase?: string;
+  /** 실패하면 오류를 돌려준다. 그동안 창은 열려 있다 */
+  onConfirm: (text: string) => Promise<unknown>;
+  returnFocus: () => HTMLElement | null | undefined;
+}
+
+function ConfirmDialog({ open, onOpenChange, title, description, action, phrase, onConfirm, returnFocus }: ConfirmDialogProps) {
   const [text, setText] = useState("");
-  const phrase = "전량 매도";
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const ready = !phrase || text.trim() === phrase;
+  const change = (next: boolean) => {
+    if (busy) return;
+    if (!next) {
+      setText("");
+      setError("");
+    }
+    onOpenChange(next);
+  };
   return (
-    <Modal
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) setText("");
-        onOpenChange(next);
-      }}
-      title="전량 매도 후 정지"
-      returnFocus={returnFocus}
-      description="보유한 모든 종목을 다음 거래일 시가에 파는 계획을 만들고 엔진을 정지합니다. 만든 계획은 되돌릴 수 없고, 다시 사려면 엔진을 켜야 합니다."
-    >
+    <Modal open={open} onOpenChange={change} title={title} returnFocus={returnFocus} description={description}>
       <form
         className="space-y-4"
-        onSubmit={(event) => {
+        onSubmit={async (event) => {
           event.preventDefault();
-          if (text.trim() !== phrase) return;
-          void onConfirm(text.trim()).then(() => {
-            setText("");
-            onOpenChange(false);
-          });
+          if (!ready) return;
+          setBusy(true);
+          setError("");
+          const failed = await onConfirm(text.trim());
+          setBusy(false);
+          if (failed) {
+            if (!(failed instanceof ApiError && failed.code === "cancelled")) setError(errorMessage(failed));
+            return;
+          }
+          setText("");
+          onOpenChange(false);
         }}
       >
-        <Field label={`확인하려면 '${phrase}'라고 입력하세요`}>{(p) => <TextInput {...p} value={text} onChange={(e) => setText(e.target.value)} autoComplete="off" data-autofocus />}</Field>
-        <div className="flex justify-end gap-2">
-          <Button onClick={() => onOpenChange(false)}>취소</Button>
-          <Button type="submit" variant="danger" disabled={text.trim() !== phrase}>
-            전량 매도하고 정지
+        {phrase && <Field label={`확인하려면 '${phrase}'라고 입력하세요`}>{(p) => <TextInput {...p} value={text} onChange={(e) => setText(e.target.value)} autoComplete="off" data-autofocus />}</Field>}
+        {error && <ErrorState message={error} />}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button onClick={() => change(false)} disabled={busy}>
+            그대로 두기
+          </Button>
+          <Button type="submit" variant="danger" busy={busy} disabled={!ready}>
+            {action}
           </Button>
         </div>
       </form>
@@ -438,11 +533,12 @@ function LiquidateDialog({ open, onOpenChange, onConfirm, returnFocus }: { open:
 
 function GlobalNotices({ status }: { status: Status }) {
   const { readOnly } = useAuth();
+  const elevated = useElevated();
   const [busy, setBusy] = useState(false);
   const run = async (path: string, done: string) => {
     setBusy(true);
     try {
-      await api.post(path);
+      await elevated(() => api.post(path));
       toast.success(done);
       refreshAll();
     } catch (e) {
@@ -455,7 +551,18 @@ function GlobalNotices({ status }: { status: Status }) {
   if (status.last_error) {
     notices.push(
       <Notice key="error" tone="danger">
-        <strong className="font-semibold">엔진 오류</strong> · {status.last_error}
+        <strong className="font-semibold">엔진에 문제가 생겼습니다.</strong> {sentence(status.last_error)} 고쳐지면 이 안내는 사라집니다. 언제 났는지는 <Link to="/portfolio?tab=ledger">장부</Link>의 '오류' 줄에 있습니다.
+      </Notice>,
+    );
+  }
+  if (status.broker.auth_error) {
+    notices.push(
+      <Notice key="broker" tone={status.env === "sim" ? "warning" : "danger"}>
+        <strong className="font-semibold">키움이 앱키를 거부했습니다.</strong>{" "}
+        {status.env === "sim"
+          ? "시뮬레이션은 네이버 금융 일봉으로 계속합니다. 장중 현재가를 받지 못해 돌파 매수는 그날 일봉으로 판정합니다."
+          : "주문을 내지 못하고 잔고와 현재가도 읽지 못합니다. 손절도 나가지 않으니 보유 종목은 키움 앱에서 직접 확인하세요."}{" "}
+        키움에서 키를 다시 발급받아 <Link to="/settings">설정</Link>에 넣으세요.
       </Notice>,
     );
   }
@@ -472,7 +579,15 @@ function GlobalNotices({ status }: { status: Status }) {
           )
         }
       >
-        서버가 다시 시작됐습니다. 확인하기 전까지 모든 주문 계획은 자동으로 나가지 않고 승인을 기다립니다.
+        {status.resume_reason?.kind === "mismatch" ? (
+          <>
+            <strong className="font-semibold">키움 잔고와 장부가 맞는지 확인이 필요합니다.</strong> {sentence(status.resume_reason.problems.join(" / "))} 키움 앱에서 보유 수량과 현금을 확인하세요. 확인할 때까지 새 계획은 승인을 기다립니다.
+          </>
+        ) : (
+          <>
+            <strong className="font-semibold">서버가 다시 시작됐습니다.</strong> 확인할 때까지 새 계획은 승인을 기다립니다. 이미 승인된 주문과 손절·청산 매도는 그대로 나갑니다. 모두 멈추려면 위쪽 '멈추기'에서 정지를 누르세요.
+          </>
+        )}
       </Notice>,
     );
   }
@@ -493,10 +608,21 @@ function GlobalNotices({ status }: { status: Status }) {
       </Notice>,
     );
   }
-  if (!status.ai.configured && status.decider === "ai") {
+  if (status.decider !== "rules" && (!status.ai.configured || status.ai.spent_today_usd >= status.ai.budget_usd)) {
+    const cause = status.ai.configured ? `오늘 AI 예산 $${status.ai.budget_usd}를 다 썼습니다.` : "서버에 AI 키가 없습니다.";
     notices.push(
       <Notice key="ai" tone="warning">
-        서버에 AI 키가 없어 AI 위원회가 판단하지 못합니다. 이 상태에서는 새 매수를 모두 보류합니다. 서버에 키를 넣거나 <Link to="/auto">자동매매에서 규칙 위원회로 바꾸세요</Link>.
+        <strong className="font-semibold">{cause}</strong>{" "}
+        {status.decider === "ai" ? "AI가 판단할 매수는 보류합니다. 과매도 반등·하락 적립·ETF처럼 규칙으로만 사는 것은 그대로 삽니다." : "AI에게 묻지 않고 규칙대로 정합니다."}{" "}
+        {status.ai.configured ? (
+          <>
+            예산은 <Link to="/settings">설정</Link>에서 바꿉니다.
+          </>
+        ) : (
+          <>
+            서버에 키를 넣거나 <Link to="/auto">자동매매</Link>에서 규칙 위원회로 바꾸세요.
+          </>
+        )}
       </Notice>,
     );
   }

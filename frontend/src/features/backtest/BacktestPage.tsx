@@ -8,7 +8,7 @@ import { Button, Check, cx, Delta, DisclosureIcon, Empty, ErrorState, Field, Not
 import { api, errorMessage } from "@/lib/api";
 import { stepDigits } from "@/lib/chartmath";
 import { dayDots, num, pct, won, wonExact, wonShort, wonSigned } from "@/lib/format";
-import { DATA_SOURCE, FILL_REASON } from "@/lib/labels";
+import { DATA_SOURCE, ETF_KEY, FILL_REASON } from "@/lib/labels";
 import { notifyError, queryClient, useBacktest, useBacktests, useSettings } from "@/lib/queries";
 import { buyOutcomes } from "@/lib/trades";
 import type { BacktestResult, SettingsView } from "@/lib/types";
@@ -105,7 +105,7 @@ function RunForm({ view, onDone, startOpen }: { view: SettingsView; onDone: (id:
           <Field label="종료일" hint={view.data.day ? `비우면 ${dayDots(view.data.day)}까지` : "비우면 가장 최근 일봉까지"}>
             {(p) => <TextInput {...p} type="date" value={end} min={start || undefined} max={view.data.day ?? undefined} onChange={(e) => setEnd(e.target.value)} className="num" />}
           </Field>
-          <Field label="시작 자금(원)" error={cashValue < 1_000_000 ? "100만 원 이상이어야 합니다" : null}>
+          <Field label="시작 자금(원)" error={cashValue < 100_000 ? "10만 원 이상이어야 합니다" : null}>
             {(p) => <TextInput {...p} inputMode="numeric" value={num(cashValue)} onChange={(e) => setCash(e.target.value)} className="num" />}
           </Field>
           <Field label="하루 최대 후보 수" hint="1~30">
@@ -127,11 +127,11 @@ function RunForm({ view, onDone, startOpen }: { view: SettingsView; onDone: (id:
           </div>
         </fieldset>
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <Button type="submit" variant="primary" busy={busy} disabled={techniques.length === 0 || cashValue < 1_000_000}>
+          <Button type="submit" variant="primary" busy={busy} disabled={techniques.length === 0 || cashValue < 100_000}>
             백테스트 실행
           </Button>
           <p role="status" className="text-body-sm text-ink-secondary">
-            {busy ? "돌리는 중입니다. 20초쯤 걸립니다." : "판단은 규칙 위원회로 합니다(AI 비용 없음). 지금 설정한 리스크 한도와 수수료·세금을 그대로 씁니다."}
+            {busy ? "돌리는 중입니다. 20초쯤 걸립니다." : `판단은 규칙 위원회로 합니다(AI 비용 없음). 지금 설정한 ETF 몫(${Math.round(view.engine.etf_share * 100)}%), 리스크 한도, 수수료·세금을 그대로 씁니다.`}
           </p>
         </div>
       </form>
@@ -144,7 +144,7 @@ function RunForm({ view, onDone, startOpen }: { view: SettingsView; onDone: (id:
 function ResultView({ r, view }: { r: BacktestResult; view: SettingsView | undefined }) {
   const s = r.summary;
   const costs = r.params.costs;
-  const techniqueName = (key: string) => view?.options.techniques.find((t) => t.key === key)?.name ?? key;
+  const techniqueName = (key: string) => key === ETF_KEY ? "ETF 추세 분산" : (view?.options.techniques.find((t) => t.key === key)?.name ?? key);
   const rejected = useMemo(() => [...r.rejected].reverse(), [r.rejected]);
   const [rejectLimit, setRejectLimit] = useState(8);
 
@@ -165,7 +165,10 @@ function ResultView({ r, view }: { r: BacktestResult; view: SettingsView | undef
           <li>
             수수료 {pct(costs.commission_rate, 3, false)} · 매도세 {pct(costs.sell_tax_rate, 2, false)} · 체결 오차 {pct(costs.slippage_rate, 2, false)}
           </li>
-          <li>판단은 규칙 위원회 · 기법 {r.params.techniques.map(techniqueName).join(", ")}</li>
+          <li>
+            판단은 규칙 위원회 · 기법 {r.params.techniques.map(techniqueName).join(", ")}
+            {r.params.etf_share ? ` · ETF 몫 ${pct(r.params.etf_share, 0, false)}` : ""}
+          </li>
           <li>코스피 비교는 같은 날 같은 금액을 지수에 넣었다고 가정</li>
         </ul>
         <div className="mt-3 space-y-2">
@@ -179,7 +182,7 @@ function ResultView({ r, view }: { r: BacktestResult; view: SettingsView | undef
           )}
           {r.halted_on && (
             <Notice tone="danger">
-              {dayDots(r.halted_on)}에 낙폭 한도에 닿아 엔진이 정지했습니다. 그 뒤로는 새 매수를 하지 않은 결과입니다.
+              {dayDots(r.halted_on)}에 낙폭 한도에 닿아 정지했습니다. 다 팔고 10거래일이 지나면 다시 켠 것으로 계산했습니다.
             </Notice>
           )}
         </div>

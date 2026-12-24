@@ -75,8 +75,10 @@ export function BrokerKeyForm({ env, stored, onSaved }: { env: "mock" | "live"; 
 /** 거래 환경 패널 아래의 키 안내. */
 export function BrokerKeyNote() {
   return (
-    <p className="mt-3 text-label text-ink-muted">
-      키움 앱키와 시크릿키는 여기서 넣거나 서버의 .env 파일에 둡니다. 여기서 넣은 키는 서버 비밀키로 암호화해 DB에 저장하고 .env 값보다 먼저 쓰며, 화면으로 다시 보여 주지 않습니다. 키움 개발자 사이트에 이 서버의 고정 IP를 등록해야 합니다. 자세한 순서는 docs/kiwoom-setup.md에 있습니다.
-    </p>
+    <ul className="mt-3 list-disc space-y-1 pl-5 text-label text-ink-muted">
+      <li>앱키와 시크릿키는 여기서 넣거나 서버의 .env 파일에 둡니다. 둘 다 있으면 여기서 넣은 키를 씁니다.</li>
+      <li>넣은 키는 암호화해 저장하고, 화면에 다시 보여 주지 않습니다.</li>
+      <li>키움 개발자 사이트에 이 서버의 고정 IP를 등록해야 합니다. 순서는 docs/kiwoom-setup.md에 있습니다.</li>
+    </ul>
   );
 }

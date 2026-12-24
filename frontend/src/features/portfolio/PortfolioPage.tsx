@@ -29,7 +29,7 @@ export default function PortfolioPage() {
   const tab = (TABS.find((t) => t.value === params.get("tab"))?.value ?? "positions") as Tab;
 
   if (portfolio.isPending) return <SkeletonRows rows={8} label="포트폴리오를 불러오는 중" />;
-  if (portfolio.isError) return <ErrorState message={errorMessage(portfolio.error)} onRetry={() => void portfolio.refetch()} />;
+  if (!portfolio.data) return <ErrorState message={errorMessage(portfolio.error)} onRetry={() => void portfolio.refetch()} />;
   const p = portfolio.data;
   const s = p.summary;
 

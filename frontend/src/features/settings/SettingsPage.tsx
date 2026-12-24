@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { Badge, Button, cx, ErrorState, Field, Modal, Notice, PageHeader, Panel, Select, SkeletonRows, TD, TDR, TextInput, TH, THR, type Tone } from "@/components/ui";
-import { api, errorMessage } from "@/lib/api";
-import { dayDots, num, pct, won } from "@/lib/format";
+import { api, ApiError, errorMessage } from "@/lib/api";
+import { dayDots, num, pct, sentence, won } from "@/lib/format";
 import { CONVICTION, DATA_SOURCE } from "@/lib/labels";
 import { notifyError, refreshAll, useSaveEngine, useBrokerKeys, useSettings, useStatus } from "@/lib/queries";
 import { useElevated } from "@/lib/stepup";
@@ -19,7 +19,7 @@ export default function SettingsPage() {
   const settings = useSettings();
   const { readOnly } = useAuth();
   if (settings.isPending) return <SkeletonRows rows={8} label="설정을 불러오는 중" />;
-  if (settings.isError) return <ErrorState message={errorMessage(settings.error)} onRetry={() => void settings.refetch()} />;
+  if (!settings.data) return <ErrorState message={errorMessage(settings.error)} onRetry={() => void settings.refetch()} />;
   const view = settings.data;
   return (
     <div>
@@ -67,21 +67,26 @@ function EnvPanel({ view }: { view: SettingsView }) {
 
   const mock = view.broker.mock;
   const live = view.broker.live;
+  const [leaving, setLeaving] = useState<{ target: "sim" | "mock" | "live"; confirm: string; why: string } | null>(null); // 보유 종목을 두고 떠나는지 묻는 중
   const [liveOpen, setLiveOpen] = useState(false);
   const [phrase, setPhrase] = useState("");
   // 서버의 실전 전환 조건(EngineService.switch_env)과 같은 순서
   const liveBlocked = [!live.configured && "실전 키 없음", !live.allowed_by_server && "서버 허용(ALLOW_LIVE_TRADING) 없음", !live.runner_available && "실전 주문 닫힘"].filter(Boolean);
 
-  const switchTo = async (target: "sim" | "mock" | "live", confirm = "") => {
+  const switchTo = async (target: "sim" | "mock" | "live", confirm = "", leaveHoldings = false) => {
     setBusy(true);
     try {
-      await elevated(() => api.post("/api/settings/env", { env: target, confirm }));
+      await elevated(() => api.post("/api/settings/env", { env: target, confirm, leave_holdings: leaveHoldings }));
       toast.success(`${ENV_NAME[target]}${target === "sim" ? "으로" : "로"} 바꿨습니다. 엔진은 정지 상태입니다${target === "sim" ? "" : ". 위 상태 띠에서 엔진을 켜세요"}`);
       refreshAll();
       setLiveOpen(false);
+      setLeaving(null);
       setPhrase("");
     } catch (e) {
-      notifyError(e);
+      if (e instanceof ApiError && e.code === "holdings_left") {
+        setLiveOpen(false);
+        setLeaving({ target, confirm, why: sentence(e.message) });
+      } else notifyError(e);
     } finally {
       setBusy(false);
     }
@@ -105,7 +110,7 @@ function EnvPanel({ view }: { view: SettingsView }) {
               </Button>
               <p className="num text-label text-ink-muted">
                 {mock.configured
-                  ? `바꾸면 엔진이 정지하고, 자동화는 '모두 승인'으로 돌아갑니다. 운용 금액은 키움 주문가능금액과 시작 자금 설정(${won(view.engine.sim_initial_cash)}) 중 작은 값으로 시작합니다.`
+                  ? `바꾸면 엔진이 정지하고, 자동화는 '모두 승인'으로 돌아갑니다. 운용 금액은 키움에서 주문할 수 있는 돈과 시작 자금(${won(view.engine.sim_initial_cash)}) 중 작은 쪽입니다. 시작 자금은 자동매매의 '처음부터 다시' 창에서 정하고, 저장하면 시뮬레이션 기록이 지워집니다.`
                   : "모의투자 키를 넣은 뒤에 바꿀 수 있습니다."}
               </p>
             </div>
@@ -162,6 +167,16 @@ function EnvPanel({ view }: { view: SettingsView }) {
             </Button>
           </div>
         </form>
+      </Modal>
+      <Modal open={leaving !== null} onOpenChange={(next) => !next && setLeaving(null)} title="보유 종목을 두고 바꾸기" description={leaving?.why}>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button onClick={() => setLeaving(null)} disabled={busy}>
+            그대로 두기
+          </Button>
+          <Button variant="danger" busy={busy} onClick={() => leaving && void switchTo(leaving.target, leaving.confirm, true)}>
+            {leaving ? `${ENV_NAME[leaving.target]}${leaving.target === "sim" ? "으로" : "로"} 바꾸기` : "바꾸기"}
+          </Button>
+        </div>
       </Modal>
       {!view.broker.runner_available && (
         <div className="mt-3">
@@ -276,7 +291,7 @@ function AiPanel({ view }: { view: SettingsView }) {
       {view.ai.configured ? (
         <Notice tone="success">서버에 AI 키가 등록돼 있습니다.</Notice>
       ) : (
-        <Notice tone="warning">서버 .env에 ANTHROPIC_API_KEY가 없습니다. 키가 없으면 AI 위원회는 판단하지 못하고 새 매수를 모두 보류합니다. 그동안은 자동매매에서 규칙 위원회를 고르세요.</Notice>
+        <Notice tone="warning">서버 .env에 ANTHROPIC_API_KEY가 없습니다. AI가 판단할 매수는 모두 보류합니다. 그동안은 자동매매에서 규칙 위원회를 고르세요.</Notice>
       )}
       <form
         className="mt-4 grid gap-x-4 gap-y-3 sm:grid-cols-2"
@@ -395,7 +410,7 @@ function CostPanel({ view }: { view: SettingsView }) {
           <Button type="submit" variant={dirty ? "primary" : "secondary"} busy={busy} disabled={!dirty}>
             저장
           </Button>
-          <p className="text-label text-ink-muted">시뮬레이션과 백테스트에 쓰는 값입니다. 실제 수수료는 증권사 약정에 따라 다릅니다.</p>
+          <p className="text-label text-ink-muted">모든 환경의 장부에 쓰는 값입니다. 모의투자·실전에서도 이 값으로 수수료와 세금을 계산합니다. 내 키움 수수료율과 같게 맞추세요.</p>
         </div>
       </form>
     </Panel>
@@ -436,7 +451,7 @@ function DataPanel({ view }: { view: SettingsView }) {
           ? "네이버 금융의 공개 일봉을 씁니다. 공식 제공 통로가 아니라 언제든 막히거나 형식이 바뀔 수 있습니다. 실전에서는 키움 시세로 바꿔야 합니다."
           : view.data.source === "sample"
             ? "가짜로 만든 견본 데이터입니다. 화면 확인용이며 실제 시세가 아닙니다."
-            : "키움증권 일봉을 씁니다. 장중에는 5분마다 현재가를 받아 화면에 보여 줍니다. 매매 판단은 장 마감 뒤 일봉으로만 합니다."}
+            : "키움증권 시세를 씁니다. 키움이 답하지 않으면 네이버 금융 일봉을 씁니다. 살 종목은 장이 끝난 뒤 일봉으로 고릅니다. 장중에는 5분마다 현재가를 받아 돌파 매수를 확인하고, 모의투자·실전에서는 손절·익절도 합니다."}
       </p>
     </Panel>
   );
@@ -467,7 +482,7 @@ const LIMIT_GROUPS: { title: string; fields: LimitField[] }[] = [
   {
     title: "손실이 커질 때",
     fields: [
-      { key: "daily_loss_limit_pct", label: "하루 손실 한도(%)", kind: "pct", hint: "닿으면 그날 새 매수 중단" },
+      { key: "daily_loss_limit_pct", label: "하루 손실 한도(%)", kind: "pct", hint: "닿으면 새 매수 중단" },
       { key: "weekly_loss_limit_pct", label: "한 주 손실 한도(%)", kind: "pct" },
       { key: "monthly_loss_limit_pct", label: "한 달 손실 한도(%)", kind: "pct" },
       { key: "drawdown_reduce_pct", label: "낙폭 1단계(%)", kind: "pct", hint: "수량을 75%로" },
@@ -492,7 +507,7 @@ const LIMIT_GROUPS: { title: string; fields: LimitField[] }[] = [
     fields: [
       { key: "min_avg_value", label: "하루 평균 거래대금 하한(원)", kind: "won" },
       { key: "max_adv_pct", label: "주문 ÷ 하루 거래대금 상한(%)", kind: "pct" },
-      { key: "price_recheck_pct", label: "승인 때 가격 허용 폭(%)", kind: "pct", hint: "이보다 많이 움직였으면 승인을 막음" },
+      { key: "price_recheck_pct", label: "승인 때 가격 허용 폭(%)", kind: "pct", hint: "시가 매수를 장중에 승인할 때, 계획한 가격과 이보다 다르면 한 번 더 물음" },
     ],
   },
 ];
@@ -540,7 +555,7 @@ function LimitsPanel({ limits }: { limits: RiskLimits }) {
   return (
     <Panel title="리스크 한도">
       <p className="mb-4 max-w-reading text-body-sm text-ink-secondary">
-        엔진이 넘지 못하는 선입니다. AI 위원회가 매수를 정해도 리스크 점검이 이 한도 안으로 수량을 줄이거나 막습니다. 한도를 느슨하게 바꾸면 인증 코드를 다시 묻습니다.
+        엔진이 넘지 못하는 선입니다. AI 위원회가 매수를 정해도 리스크 점검이 이 한도 안으로 수량을 줄이거나 막습니다. 한도를 느슨하게 바꾸면 인증 코드를 다시 묻습니다. ETF 몫에는 새 매수를 막는 한도(손실·낙폭·연속 손절)만 적용합니다. 종목 수·비중·주문 수 한도는 종목 기법에만 씁니다.
       </p>
       <form onSubmit={submit}>
         <div className="space-y-5">

@@ -73,7 +73,7 @@
 @keyframes pulse { 50% { opacity: 0.55; } }
 @keyframes row-in { from { background: var(--accent-subtle); } }
 @keyframes fade-in { from { opacity: 0; } }
-@keyframes dialog-in { from { opacity: 0; transform: translate(-50%, -48%) scale(0.98); } }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(2%) scale(0.98); } } /* 가운데 맞춤은 translate 속성이 따로 하므로 여기서 다시 옮기지 않는다 */
 @keyframes sheet-in { from { transform: translateY(100%); } }
 @keyframes rise-in { from { opacity: 0; transform: translateY(var(--enter-distance, 12px)); } }
 @keyframes spin { to { transform: rotate(360deg); } }

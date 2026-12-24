@@ -137,6 +137,12 @@ export function planText(plan: Plan): string {
 
 export const EXIT_RULE: Record<string, string> = { close_below_sma50: "종가가 50일선 아래로 내려오면 매도", close_below_low10: "종가가 10일 최저가 아래로 내려오면 매도", close_above_prev_close: "종가가 전날보다 오르면 다음 날 시가에 매도", index_recovered: "코스피가 1년 고점 근처로 회복하면 다음 날 시가에 매도" };
 
+/** ETF 추세 분산(backend app/techniques/etf_trend.py)의 기법 키 */
+export const ETF_KEY = "etf_trend";
+
+/** 시장 국면이 매수를 막은 날의 한 줄. ETF는 달마다 따로 고르므로 '종목'이라고 적는다 */
+export const REGIME_CLOSED = "종목 매수 쉼 · 과매도 반등만 예외";
+
 export const DATA_SOURCE: Record<string, string> = { naver: "네이버 금융 일봉", sample: "견본 데이터", kiwoom: "키움증권" };
 
 /** 체결 사유(백엔드 FILL_SUMMARY와 같은 말). */

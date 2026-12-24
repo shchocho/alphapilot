@@ -12,9 +12,9 @@ import { useScreener, useStatus, useStockSearch } from "@/lib/queries";
 import type { ScreenerRow, TechniqueMeta } from "@/lib/types";
 
 const KIND_NOTE: Record<TechniqueMeta["kind"], string> = {
-  gate: "관문 기법입니다. 이 조건을 통과한 종목만 아래 진입 기법의 후보가 됩니다.",
+  gate: "추세가 좋은 종목을 찾는 점검표입니다. 통과하면 위원회의 '추세' 의견이 좋아집니다. 통과하지 못한 종목도 다른 기법의 후보가 될 수 있습니다.",
   entry: "진입 기법입니다. 조건을 통과하면 위원회 심의에 올라갑니다.",
-  value: "가치 확인용입니다. 재무 데이터가 있을 때만 의견을 내고, 매수 신호를 만들지는 않습니다.",
+  value: "가치를 보는 점검표입니다. 재무 자료를 아직 받아오지 않아 지금은 의견을 내지 않습니다.",
 };
 
 type SortKey = "score" | "change_pct" | "rs" | "value20";
@@ -36,7 +36,7 @@ export default function DiscoverPage() {
   }, [screener.data, sort]);
 
   if (screener.isPending) return <SkeletonRows rows={8} label="종목 발굴 결과를 불러오는 중" />;
-  if (screener.isError) return <ErrorState message={errorMessage(screener.error)} onRetry={() => void screener.refetch()} />;
+  if (!screener.data) return <ErrorState message={errorMessage(screener.error)} onRetry={() => void screener.refetch()} />;
   const data = screener.data;
   const active = data.techniques.find((t) => t.key === data.technique) ?? data.techniques[0];
   // 기법을 바꾸면 새 결과가 올 때까지 이전 결과를 흐리게 두고, 누른 단추는 바로 눌린 상태로 보인다.
@@ -93,7 +93,7 @@ export default function DiscoverPage() {
       {regime && !regime.allow_new_buys && (
         <p className="num mb-3 flex items-start gap-2 text-body-sm text-ink-secondary">
           <Stone kind="white" size="xs" className="mt-1" />
-          형세 {regime.label} {num(regime.score)}점으로 신규 매수가 막혀 있습니다. 이런 날에는 과매도 반등 후보 가운데 좌석 평균이 0 이상인 종목만 삽니다.
+          형세 {regime.label} {num(regime.score)}점이라 종목을 새로 사지 않습니다. 과매도 반등만 예외이고, 위원 의견 평균이 0 이상이어야 삽니다.
         </p>
       )}
 

@@ -19,10 +19,10 @@ const KIND_CLASS: Record<ReturnType<typeof kindTone>, string> = {
   plain: "text-ink-secondary",
 };
 
-/** 매수는 돈이 나가므로 −, 매도·입금은 들어오므로 +. 그 밖의 기록의 금액은 부호 없이 적는다. */
+/** 매수·출금은 돈이 나가므로 −, 매도·입금은 들어오므로 +. 그 밖의 기록의 금액은 부호 없이 적는다. */
 function amountText(row: LedgerRow): string {
   if (row.amount === null) return "";
-  if (row.kind === "fill_buy") return `−${num(row.amount)}`;
+  if (row.kind === "fill_buy" || (row.kind === "deposit" && row.amount < 0)) return `−${num(Math.abs(row.amount))}`;
   if (row.kind === "fill_sell" || row.kind === "protective" || row.kind === "deposit") return `+${num(row.amount)}`;
   return num(row.amount);
 }
@@ -493,9 +493,7 @@ export function Passbook({ book, className }: { book: Dashboard["passbook"]; cla
         </p>
       )}
       {all.length === 0 ? (
-        <Empty title="아직 적힌 거래가 없습니다" action={<Link to="/auto">자동매매에서 거래일 진행하기</Link>}>
-          엔진을 켜고 거래일을 진행하면 매수·매도·거절한 이유가 여기에 한 줄씩 적힙니다.
-        </Empty>
+        <Empty title="아직 적힌 거래가 없습니다">엔진을 켜 두면 장이 끝난 뒤 매수·매도·거절한 이유가 한 줄씩 쌓입니다.</Empty>
       ) : (
         <>
           <KiboTable rows={rows} tearAfter={tearInView ? book.seen_seq : undefined} freshAfter={freshAfter} />

@@ -181,7 +181,7 @@ function SignalRow({ signal: g, paper, onOpen }: { signal: SleeveSignal; paper: 
       </div>
       <p className="num text-body-sm text-ink">{qtyText}</p>
       <p className="num text-caption text-ink-muted">
-        {g.source === "ai" ? `AI 판단 · 확신 ${g.conviction_label}` : `규칙 판단 · 좌석 점수 ${signed(g.score)}`}
+        {g.source === "ai" ? `AI 판단 · 확신 ${g.conviction_label}` : `규칙 판단 · 위원 의견 평균 ${signed(g.score)}`}
         {g.action !== g.rules_action ? ` · 규칙만이었다면 ${ACTION_WORD[g.rules_action]}` : ""}
       </p>
       <p className="mt-1 line-clamp-2 max-w-reading text-body-sm text-ink-secondary">{g.thesis}</p>
@@ -196,7 +196,7 @@ function SignalDialog({ id, onClose }: { id: string | null; onClose: () => void 
   const g = q.data;
   return (
     <Modal open={id !== null} onOpenChange={(open) => !open && onClose()} wide title={g ? `${g.name} · ${g.action_label}` : "판단 근거"}
-      description={g ? `${dayDots(g.as_of)} 장 마감 기준 · r${g.rev} · ${g.source === "ai" ? `AI 판단 · 확신 ${g.conviction_label}` : `규칙 판단 · 좌석 점수 ${signed(g.score)}`}` : undefined}>
+      description={g ? `${dayDots(g.as_of)} 장 마감 기준 · r${g.rev} · ${g.source === "ai" ? `AI 판단 · 확신 ${g.conviction_label}` : `규칙 판단 · 위원 의견 평균 ${signed(g.score)}`}` : undefined}>
       {q.isPending ? (
         <SkeletonRows rows={5} label="판단 근거를 불러오는 중" />
       ) : q.isError || !g ? (
@@ -222,7 +222,7 @@ function SignalDialog({ id, onClose }: { id: string | null; onClose: () => void 
               </div>
             )}
             <div>
-              <dt className="text-label font-medium text-ink-muted">좌석 종합 점수</dt>
+              <dt className="text-label font-medium text-ink-muted">위원 의견 평균</dt>
               <dd className="num text-ink">
                 {g.score >= 0 ? "+" : "−"}
                 {Math.abs(g.score).toFixed(2)} · 규칙 결론 {ACTION_WORD[g.rules_action]}
@@ -235,12 +235,12 @@ function SignalDialog({ id, onClose }: { id: string | null; onClose: () => void 
           </dl>
           {g.branch && (
             <Notice>
-              애매한 분기라 AI에게 물었습니다: {g.branch.reason}. {g.branch.outcome}.
+              규칙만으로 정하기 어려워 AI에게 물었습니다: {g.branch.reason}. {g.branch.outcome}.
             </Notice>
           )}
           {g.seats.length > 0 && (
-            <section aria-label="좌석 의견">
-              <h3 className="mb-1 text-label font-semibold text-ink">좌석 의견</h3>
+            <section aria-label="위원 의견">
+              <h3 className="mb-1 text-label font-semibold text-ink">위원 의견</h3>
               <ul className="divide-y divide-divider border-y border-divider">
                 {g.seats.map((s) => (
                   <li key={s.label} className="flex flex-wrap gap-x-3 py-1">

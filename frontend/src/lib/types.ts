@@ -100,6 +100,8 @@ export interface Status {
   automation_level: number;
   automation_label: string;
   resume_check_required: boolean;
+  /** 확인을 기다리는 까닭: 서버가 다시 켜졌거나, 키움 잔고와 장부가 다르다 */
+  resume_reason: { kind: "restart" } | { kind: "mismatch"; problems: string[] } | null;
   decider: "ai" | "rules" | "hybrid";
   sim_day: string | null;
   data_day: string | null;
@@ -109,12 +111,16 @@ export interface Status {
   quotes_at: string | null;
   has_data: boolean;
   behind_days: number;
+  /** 최신 거래일을 따라가는 중인지. 지난 구간을 재생하는 동안은 false이고, 그때는 저절로 넘어가지 않는다 */
+  following: boolean;
   session: { phase: SessionPhase; seconds_to_close: number | null; now: string; calendar_confirmed_through: string };
   regime: RegimeBrief | null;
   pending_approvals: number;
+  /** 정지하면 취소될 계획 수(승인 대기와 주문 예정) */
+  open_plans: number;
   risk: { daily_pct: number; daily_limit_pct: number; daily_used: number; equity: number };
   ai: { configured: boolean; model: string; spent_today_usd: number; budget_usd: number };
-  broker: { kind: "paper" | "kiwoom"; mock_keys: boolean; live_keys: boolean; live_allowed: boolean };
+  broker: { kind: "paper" | "kiwoom"; mock_keys: boolean; live_keys: boolean; live_allowed: boolean; auth_error: string };
   busy: string;
   last_error: string;
   ledger_last_seq: number;
@@ -246,6 +252,8 @@ export interface Dashboard {
     daily_limit_amount: number;
     heat_pct: number;
     heat_limit_pct: number;
+    stock_share?: number; // 계좌 가운데 종목 기법이 쓰는 몫(나머지는 ETF 몫). 손절 시 잃는 금액은 이 몫을 기준으로 잰다
+    etf_pct?: number; // 계좌 가운데 ETF 추세 분산이 들고 있는 비중
     positions: number;
     max_positions: number;
     drawdown_pct: number;
@@ -270,10 +278,20 @@ export interface Dashboard {
   regime: RegimeFull | null;
   /** 기준일로 끝나는 최근 20거래일의 형세 점수와 신규 매수 허용 여부(옛 데모 응답에는 없다) */
   regime_history?: { day: string; score: number | null; allow_new_buys: boolean }[];
-  /** 이 점수 미만이면 신규 매수를 막는다(반등 후보는 좌석 평균 0 이상만) */
+  /** 이 점수 미만이면 신규 매수를 막는다(반등 후보는 위원 의견 평균 0 이상만) */
   regime_floor?: number;
   /** 가장 최근 장후 심의: [살핀 종목, 신호, 후보, 주문 계획] */
   funnel?: { day: string; counts: [number, number, number, number] } | null;
+  /** 새로 사지 않는 이유. 일봉이 없으면 null */
+  buying: Buying | null;
+}
+
+export interface Buying {
+  last_buy: string | null;
+  buy_days: number;
+  window: number;
+  /** 센 것부터. act는 사용자가 풀어 줄 수 있는 이유다 */
+  reasons: { key: string; text: string; detail: string; act: boolean }[];
 }
 
 export interface Check {
@@ -570,6 +588,7 @@ export interface BacktestResult {
     universe: number;
     data_source: string;
     decider: string;
+    etf_share?: number; // ETF 추세 분산을 넣기 전에 돌린 기록에는 없다
   };
   start: string;
   end: string;
@@ -611,6 +630,7 @@ export interface EngineSettings {
   ai_effort: string;
   ai_daily_budget_usd: number;
   max_candidates: number;
+  etf_share: number;
   enabled_techniques: string[];
   commission_rate: number;
   sell_tax_rate: number;
@@ -637,6 +657,16 @@ export interface SettingsView {
     runner_available: boolean;
   };
   data: { source: string; day: string | null; stocks: number; refreshed_at: string | null };
+  etf: EtfView | null;
   sim_start: string | null;
   server: { env: string; allowed_hosts: string[] };
+}
+
+/** ETF 추세 분산의 이번 달 순위. rank가 null이면 이번 달에는 들지 않는다 */
+export interface EtfView {
+  name: string;
+  slots: number;
+  picked_on: string;
+  next_pick: string;
+  rows: { code: string; name: string; asset: string; above: number; momentum: number; rank: number | null; held: number }[];
 }

@@ -259,7 +259,7 @@ export function SkeletonRows({ rows = 5, label = "불러오는 중" }: { rows?: 
 // ── 입력 ────────────────────────────────────────────────────────────────
 
 const CONTROL =
-  "tap h-10 w-full rounded-md border border-border bg-surface px-3 text-body-sm text-ink placeholder:text-ink-muted transition-colors duration-(--duration-fast) hover:border-ink-secondary focus-visible:border-focus focus-visible:outline-offset-0 disabled:bg-surface-sunken disabled:opacity-40 aria-[invalid=true]:border-danger";
+  "tap h-10 w-full rounded-md border border-border bg-surface px-3 text-body-sm pointer-coarse:text-body text-ink placeholder:text-ink-muted transition-colors duration-(--duration-fast) hover:border-ink-secondary focus-visible:border-focus focus-visible:outline-offset-0 disabled:bg-surface-sunken disabled:opacity-40 aria-[invalid=true]:border-danger";
 
 interface FieldProps {
   label: string;

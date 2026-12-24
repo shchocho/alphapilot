@@ -19,7 +19,7 @@ export default function StockPage() {
 
   if (!/^\d{6}$/.test(code)) return <Empty title="종목 코드가 올바르지 않습니다">여섯 자리 숫자 코드로 다시 찾아보세요.</Empty>;
   if (stock.isPending) return <SkeletonRows rows={8} label="종목 정보를 불러오는 중" />;
-  if (stock.isError) return <ErrorState message={errorMessage(stock.error)} onRetry={() => void stock.refetch()} />;
+  if (!stock.data) return <ErrorState message={errorMessage(stock.error)} onRetry={() => void stock.refetch()} />;
   return <StockView s={stock.data} />;
 }
 
@@ -253,7 +253,7 @@ function StockView({ s }: { s: StockDetail }) {
                 <Stat label="ROE">{s.fundamentals.roe !== null ? pct(s.fundamentals.roe / 100, 1, false) : "없음"}</Stat>
               </dl>
             ) : (
-              <Empty title="재무 자료 없음">키움증권 계좌를 연결한 뒤에 받아옵니다. 그 전까지 가치 의견은 기권합니다.</Empty>
+              <Empty title="재무 자료 없음">재무 자료(PER·PBR·ROE)는 아직 받아오지 않습니다. 그래서 가치 의견은 기권합니다.</Empty>
             )}
           </Panel>
         </div>

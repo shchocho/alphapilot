@@ -27,8 +27,9 @@ function Toasts() {
       position="bottom-right"
       mobileOffset={{ bottom: "5rem" }}
       theme={getTheme()}
+      containerAriaLabel="알림"
       // 토스트는 반전 표면: 잠깐 뜨는 결과 알림이 본문과 섞이지 않게 한다
-      toastOptions={{ style: { background: "var(--surface-inverse)", color: "var(--ink-inverse)", border: "none", borderRadius: "var(--radius-lg)", boxShadow: "var(--shadow-2)", fontFamily: "inherit", fontSize: "14px" } }}
+      toastOptions={{ closeButtonAriaLabel: "알림 닫기", style: { background: "var(--surface-inverse)", color: "var(--ink-inverse)", border: "none", borderRadius: "var(--radius-lg)", boxShadow: "var(--shadow-2)", fontFamily: "inherit", fontSize: "14px" } }}
     />
   );
 }

@@ -433,7 +433,7 @@ function Product() {
           <dl className="mt-8 divide-y divide-divider border-y border-divider">
             {[
               ["승인 대기", "주문 계획마다 수량과 근거를 보고 승인하거나 거절합니다."],
-              ["손실 한도", "오늘 쓸 수 있는 손실과 투자 비중을 계기로 먼저 보여 줍니다. 한도를 다 쓰면 그날 새 매수를 멈춥니다."],
+              ["손실 한도", "오늘 쓸 수 있는 손실과 투자 비중을 계기로 먼저 보여 줍니다. 한도를 다 쓰면 새 매수를 멈춥니다."],
               ["기보", "산 것, 판 것, 사지 않은 이유까지 그날의 수순대로 번호 돌을 놓아 남깁니다. 지우거나 고칠 수 없습니다."],
             ].map(([term, text]) => (
               <div key={term} className="grid grid-cols-[6.5em_1fr] gap-x-4 py-4">
@@ -463,10 +463,10 @@ function Product() {
 }
 
 const RULES = [
-  "AI가 답하지 못한 날은 신규 매수를 모두 보류합니다.",
+  "AI가 답하지 못하면 AI에게 맡긴 매수는 보류합니다. 과매도 반등처럼 규칙으로만 사는 기법은 그대로 삽니다.",
   "리스크 점검은 수량을 줄이거나 막기만 합니다. 늘리지 못합니다.",
   "손절과 손실 차단은 AI를 거치지 않고 정해 둔 값에서 실행됩니다.",
-  "서버가 다시 켜지면 내가 확인할 때까지 주문을 내지 않습니다.",
+  "서버가 다시 켜지면 새 주문 계획은 내가 확인할 때까지 승인을 기다립니다.",
 ];
 
 function Rules() {
@@ -474,7 +474,7 @@ function Rules() {
     <section aria-labelledby="rules-title" className="bg-surface-inverse text-ink-inverse">
       <div className={cx(SECTION, "grid gap-x-6 gap-y-10 lg:grid-cols-12")}>
         <h2 id="rules-title" className="text-display font-bold lg:col-span-6">
-          AI가 답하지 못하면 사지 않습니다
+          AI가 답하지 못하면 그 종목은 보류합니다
         </h2>
         <ol className="lg:col-span-5 lg:col-start-8">
           {RULES.map((rule, i) => (
@@ -500,7 +500,7 @@ function Record() {
             수익률은 코스피보다 낮았고, 낙폭은 4분의 1이었습니다
           </h2>
           <p className="mt-5 max-w-reading text-body-sm text-ink-secondary">
-            143종목을 2024년 8월 9일부터 2026년 11월 13일까지 기본 규칙으로 돌린 백테스트입니다. 조정하지 않은 측정값이고, 지금 상장된 종목만으로 돌려서 실제는 이보다 나쁠 수 있습니다.
+            143종목을 2024년 8월 9일부터 2026년 11월 13일까지 종목 기법만 쓴 기본 규칙으로 돌린 백테스트입니다. 조정하지 않은 측정값이고, 지금 상장된 종목만으로 돌려서 실제는 이보다 나쁠 수 있습니다.
           </p>
         </div>
         <div className="lg:col-span-6 lg:col-start-7">

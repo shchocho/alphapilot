@@ -6,9 +6,9 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Badge, Button, cx, DisclosureIcon, Stone, SUMMARY } from "@/components/ui";
 import { api, ApiError, errorMessage } from "@/lib/api";
-import { dayLabel, deadlineText, labelOf, num, pct, wonAbout } from "@/lib/format";
+import { dayLabel, deadlineText, labelOf, num, pct, sentence, wonAbout } from "@/lib/format";
 import { CONVICTION, entryText } from "@/lib/labels";
-import { refreshAll } from "@/lib/queries";
+import { refreshAll, useStatus } from "@/lib/queries";
 import type { IntentCard, Votes } from "@/lib/types";
 
 export function votesText(votes: Votes | undefined): string {
@@ -65,6 +65,10 @@ export function SingleApproval({ card, showDecisionLink = true }: { card: Intent
 export function ApprovalCard({ card, outcome, onDecided, showDecisionLink = true, compact = false }: Props) {
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [moved, setMoved] = useState(false); // 계획한 가격과 지금 가격이 많이 달라 한 번 더 묻는 중
+  // 엔진이 돌지 않을 때 승인한 매수는 주문할 때가 되면 취소된다(손절·청산 매도는 그대로 나간다)
+  const state = useStatus().data?.state;
+  const idle = state !== undefined && state !== "running" && card.side === "buy";
   const sideWord = card.side === "buy" ? "매수" : "매도";
   const amount = card.amount ?? card.qty * card.est_price;
 
@@ -72,15 +76,17 @@ export function ApprovalCard({ card, outcome, onDecided, showDecisionLink = true
     setBusy(approve ? "approve" : "reject");
     setError(null);
     try {
-      await api.post(`/api/intents/${card.id}/decide`, { approve, note: "" });
+      await api.post(`/api/intents/${card.id}/decide`, { approve, note: "", accept_price: moved });
       onDecided?.(card.id, approve ? "approved" : "rejected");
-      toast.success(approve ? `${card.name} ${sideWord} 계획을 승인했습니다. ${dayLabel(card.trade_date)}에 주문이 나갑니다` : `${card.name} ${sideWord} 계획을 거절했습니다`);
+      toast.success(approve ? `${card.name} ${sideWord} 계획을 승인했습니다${idle ? "" : `. ${dayLabel(card.trade_date)}에 주문이 나갑니다`}` : `${card.name} ${sideWord} 계획을 거절했습니다`);
     } catch (e) {
+      const priceMoved = e instanceof ApiError && e.code === "price_moved";
+      setMoved(priceMoved);
       // 실패는 사라지는 알림 대신 카드 안에 남긴다(가격이 허용 폭을 넘었다 등, 다시 누르기 전에 읽어야 한다)
       if (!(e instanceof ApiError && e.code === "cancelled")) {
         // 무엇을 못 했는지 + 서버가 준 이유(마침표는 하나만)
-        const why = errorMessage(e).trim().replace(/\.+$/, "");
-        setError(`${approve ? "승인" : "거절"}하지 못했습니다. ${why}.`);
+        const why = sentence(errorMessage(e));
+        setError(priceMoved ? why : `${approve ? "승인" : "거절"}하지 못했습니다. ${why} 계획 내용을 다시 확인한 뒤 누르세요.`);
       }
     } finally {
       setBusy(null);
@@ -162,7 +168,11 @@ export function ApprovalCard({ card, outcome, onDecided, showDecisionLink = true
 
       {outcome ? (
         <p role="status" className="mt-3 text-body-sm text-ink-secondary">
-          {outcome === "approved" ? `승인했습니다. ${dayLabel(card.trade_date)}에 조건이 맞으면 주문이 나갑니다.` : "거절했습니다. 이 계획은 주문으로 나가지 않습니다."}
+          {outcome === "rejected"
+            ? "거절했습니다. 이 계획은 주문으로 나가지 않습니다."
+            : idle
+              ? `승인했습니다. ${dayLabel(card.trade_date)} 전에 엔진을 켜야 주문이 나갑니다.`
+              : `승인했습니다. ${dayLabel(card.trade_date)}에 조건이 맞으면 주문이 나갑니다.`}
         </p>
       ) : (
         <>
@@ -170,16 +180,17 @@ export function ApprovalCard({ card, outcome, onDecided, showDecisionLink = true
 
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <Button variant="primary" busy={busy === "approve"} disabled={busy !== null} onClick={() => void decide(true)} className="num min-w-0 flex-1">
-              {sideWord} 승인 · {num(card.qty)}주 · {wonAbout(amount)}
+              {moved ? `그래도 승인 · ${num(card.qty)}주` : `${sideWord} 승인 · ${num(card.qty)}주 · ${wonAbout(amount)}`}
             </Button>
             <Button busy={busy === "reject"} disabled={busy !== null} onClick={() => void decide(false)}>
               거절
             </Button>
           </div>
+          {idle && <p className="mt-2 text-label text-ink-secondary">엔진이 돌지 않는 동안에는 승인해도 사지 않습니다. 먼저 위쪽에서 엔진을 켜세요.</p>}
           {error && (
             <p role="alert" className="mt-2 flex items-start gap-1 text-label text-danger">
               <CircleAlert aria-hidden className="mt-px size-4 shrink-0" />
-              <span>{error} 계획 내용을 다시 확인한 뒤 누르세요.</span>
+              <span>{error}</span>
             </p>
           )}
           {compact && (

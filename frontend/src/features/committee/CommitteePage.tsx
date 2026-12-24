@@ -16,7 +16,7 @@ export default function CommitteePage() {
   const committee = useCommittee(params.get("day"));
 
   if (committee.isPending) return <SkeletonRows rows={8} label="위원회 기록을 불러오는 중" />;
-  if (committee.isError) return <ErrorState message={errorMessage(committee.error)} onRetry={() => void committee.refetch()} />;
+  if (!committee.data) return <ErrorState message={errorMessage(committee.error)} onRetry={() => void committee.refetch()} />;
   const c = committee.data;
   const index = c.day ? c.days.indexOf(c.day) : -1;
   const go = (day: string | undefined) => day && setParams({ day }, { replace: true });
@@ -49,9 +49,7 @@ export default function CommitteePage() {
 
       {c.day === null ? (
         <Panel>
-          <Empty title="아직 심의한 기록이 없습니다" action={<Link to="/auto">자동매매에서 거래일 진행하기</Link>}>
-            엔진을 켜고 거래일을 진행하면 그날 장 마감 뒤의 심의 결과가 여기에 쌓입니다.
-          </Empty>
+          <Empty title="아직 심의한 기록이 없습니다">엔진을 켜 두면 장이 끝난 뒤 첫 심의 결과가 올라옵니다.</Empty>
         </Panel>
       ) : (
         <div className="space-y-4">

@@ -135,6 +135,11 @@ export function dayShort(iso: string | null | undefined): string {
   return `${m}.${d}`;
 }
 
+/** 서버가 준 문장을 마침표 하나로 끝낸다. */
+export function sentence(text: string): string {
+  return `${text.trim().replace(/\.+$/, "")}.`;
+}
+
 /** 확신 등급·기법 상태처럼 서버가 준 영문 키를 화면 말로 바꾼다. 모르는 키는 그대로 보여준다. */
 export function labelOf(map: Record<string, string>, key: string | null | undefined, fallback = "–"): string {
   if (!key) return fallback;

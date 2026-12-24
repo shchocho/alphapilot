@@ -5,9 +5,9 @@ import { DataTableToggle, TimeChart } from "@/components/charts";
 import { Badge, cx, Delta, Empty, ErrorState, Panel, SkeletonRows, Stone, TD, TDR, TH, THR } from "@/components/ui";
 import { errorMessage } from "@/lib/api";
 import { dayDots, dayLabel, deadlineText, num, pct, won, wonExact, wonShort, wonSigned } from "@/lib/format";
-import { entryText, EXIT_RULE, exitPlanText, heldText } from "@/lib/labels";
+import { entryText, ETF_KEY, EXIT_RULE, exitPlanText, heldText, REGIME_CLOSED } from "@/lib/labels";
 import { useDashboard, useStatus } from "@/lib/queries";
-import type { Dashboard, IntentCard, PositionRow, RegimeFull, Status } from "@/lib/types";
+import type { Buying, Dashboard, IntentCard, PositionRow, RegimeFull, Status } from "@/lib/types";
 import { ApprovalCard, useStableCards } from "../auto/ApprovalCard";
 import { Passbook } from "./Passbook";
 
@@ -16,13 +16,13 @@ export default function DashboardPage() {
   const status = useStatus();
 
   if (dashboard.isPending) return <SkeletonRows rows={8} label="관제 화면을 불러오는 중" />;
-  if (dashboard.isError) return <ErrorState message={errorMessage(dashboard.error)} onRetry={() => void dashboard.refetch()} />;
+  if (!dashboard.data) return <ErrorState message={errorMessage(dashboard.error)} onRetry={() => void dashboard.refetch()} />;
   return <DashboardView d={dashboard.data} status={status.data} />;
 }
 
 function DashboardView({ d, status }: { d: Dashboard; status: Status | undefined }) {
-  // 글 순서(승인 → 형세 판단 → 기보·자산 추이 → 감시)가 좁은 화면의 보는 순서다.
-  // 넓은 화면(1400px 이상)에서는 왼쪽(기보·자산 추이)이 세 행을 차지하고, 오른쪽 열에 승인·형세 판단·감시가 차례로 쌓인다.
+  // 글 순서(승인 → 사지 않는 이유 → 형세 판단 → 기보·자산 추이 → 감시)가 좁은 화면의 보는 순서다.
+  // 넓은 화면(1400px 이상)에서는 왼쪽(기보·자산 추이)이 네 행을 차지하고, 오른쪽 열에 나머지가 차례로 쌓인다.
   // 1400px보다 좁으면 오른쪽 열(380px)이 기보의 내용 칸을 너무 줄여서 한 줄로 쌓는다.
   const stable = useStableCards(d.pending);
   const hasApprovals = stable.kept.length > 0 || d.plans.length > 0;
@@ -30,13 +30,14 @@ function DashboardView({ d, status }: { d: Dashboard; status: Status | undefined
   return (
     <div className="space-y-4">
       <Verdict d={d} status={status} />
-      <div className="grid gap-4 min-[1400px]:grid-cols-[minmax(0,1fr)_calc(var(--spacing)*95)] min-[1400px]:grid-rows-[auto_auto_1fr]">
-        {/* 오른쪽 열의 행은 자동 배치: 왼쪽이 1~3행을 차지하므로 col-start-2 항목이 글 순서대로 1·2·3행에 놓인다 */}
+      <div className="grid gap-4 min-[1400px]:grid-cols-[minmax(0,1fr)_calc(var(--spacing)*95)] min-[1400px]:grid-rows-[auto_auto_auto_1fr]">
+        {/* 오른쪽 열의 행은 자동 배치: 왼쪽이 1~4행을 차지하므로 col-start-2 항목이 글 순서대로 놓인다 */}
         {hasApprovals && <Approvals pendingCount={d.pending.length} stable={stable} plans={d.plans} className="min-[1400px]:col-start-2" />}
-        {d.regime && <RegimePanel regime={d.regime} history={d.regime_history ?? []} floor={d.regime_floor ?? 50} className="min-[1400px]:col-start-2 min-[1400px]:self-start" />}
-        <div className="min-w-0 space-y-4 min-[1400px]:col-start-1 min-[1400px]:row-span-3 min-[1400px]:row-start-1">
+        {d.buying && d.buying.reasons.length > 0 && <BuyingPanel buying={d.buying} className="min-[1400px]:col-start-2 min-[1400px]:self-start" />}
+        {d.regime && <RegimePanel regime={d.regime} history={d.regime_history ?? []} floor={d.regime_floor ?? 50} split={(d.risk.stock_share ?? 1) < 1} className="min-[1400px]:col-start-2 min-[1400px]:self-start" />}
+        <div className="min-w-0 space-y-4 min-[1400px]:col-start-1 min-[1400px]:row-span-4 min-[1400px]:row-start-1">
           <Passbook book={d.passbook} />
-          <EquityPanel d={d} />
+          <EquityPanel d={d} sim={status?.env !== "mock" && status?.env !== "live"} />
         </div>
         <Watch positions={d.watch} used={d.risk.positions} max={d.risk.max_positions} className="min-[1400px]:col-start-2 min-[1400px]:self-start" />
       </div>
@@ -46,25 +47,32 @@ function DashboardView({ d, status }: { d: Dashboard; status: Status | undefined
 
 // ── 판정 문장과 한도 계기 ───────────────────────────────────────────────
 
-function verdictOf(d: Dashboard, status: Status | undefined): { text: string; sub: string; tone: "plan" | "danger" | "warn" | "calm" } {
-  if (status?.last_error) return { tone: "danger", text: "엔진에 오류가 있습니다", sub: "위 안내의 오류 내용을 확인하세요. 오류가 풀릴 때까지 새 주문은 나가지 않습니다." };
+function verdictOf(d: Dashboard, status: Status | undefined): { text: string; sub: string } {
+  const broker = d.buying?.reasons.find((r) => r.key === "broker"); // 키를 거부당하면 어떤 주문도 나가지 않으니 맨 앞에 둔다
+  if (broker) return { text: broker.text, sub: broker.detail };
+  if (status?.last_error) return { text: "엔진에 문제가 생겼습니다", sub: "위 안내를 읽어 보세요. 잠깐 끊긴 것이면 엔진이 다시 시도합니다. 주문은 계속 나갈 수 있습니다." };
   if (d.pending.length > 0) {
     // 가장 이른 승인 기한을 적는다(ISO 문자열이라 글자 순서가 시각 순서다)
     const first = d.pending.map((c) => c.expires_at).filter((e): e is string => Boolean(e)).sort()[0];
     const by = first ? `${deadlineText(first)}까지 승인하지 않으면 계획은 사라집니다.` : "기한이 지나면 계획은 사라집니다.";
-    return { tone: "plan", text: `승인을 기다리는 주문 계획이 ${d.pending.length}건 있습니다`, sub: `승인한 계획만 주문으로 나갑니다. ${by}` };
+    return { text: `승인을 기다리는 주문 계획이 ${d.pending.length}건 있습니다`, sub: `승인한 계획만 주문으로 나갑니다. ${by}` };
   }
-  if (d.risk.daily_used >= 0.8) return { tone: "danger", text: `오늘 손실이 한도의 ${pct(d.risk.daily_used, 0, false)}에 닿았습니다`, sub: "한도를 다 쓰면 오늘은 새 매수를 멈춥니다. 보유 종목의 손절·익절은 계속 지킵니다." };
-  if (status?.state === "stopped") return { tone: "warn", text: "엔진이 정지해 있습니다", sub: "새 주문은 나가지 않습니다. 켜려면 위쪽의 '엔진 켜기'를 누르세요." };
-  if (status?.state === "paused") return { tone: "warn", text: "일시정지 중입니다", sub: "새 매수만 멈췄습니다. 보유 종목의 손절·익절은 계속 지킵니다." };
-  if (d.regime && !d.regime.allow_new_buys) return { tone: "calm", text: "지금 할 일은 없습니다", sub: `시장이 ${d.regime.label} 국면이라 새 매수를 쉬고 있습니다. 보유 종목은 규칙대로 지킵니다.` };
-  return { tone: "calm", text: "지금 할 일은 없습니다", sub: "엔진이 정한 규칙대로 지켜보고 있습니다." };
+  const reasons = d.buying?.reasons ?? [];
+  const todo = reasons.find((r) => r.act); // 내가 풀어 줄 수 있는 것이 있으면 그것부터
+  if (todo) return { text: todo.text, sub: todo.detail };
+  if (d.risk.daily_used >= 0.8) return { text: `오늘 손실이 한도의 ${pct(d.risk.daily_used, 0, false)}에 닿았습니다`, sub: "한도에 닿으면 새로 사지 않습니다. 손절·익절은 그대로 작동합니다." };
+  return { text: "지금 할 일은 없습니다", sub: reasons[0] ? `${reasons[0].text}. ${reasons[0].detail}` : "엔진이 정한 규칙대로 지켜보고 있습니다." };
 }
 
 function Verdict({ d, status }: { d: Dashboard; status: Status | undefined }) {
   const v = verdictOf(d, status);
   const a = d.account;
   const r = d.risk;
+  // 시장 국면 상한은 종목 몫에만 걸린다: ETF를 많이 들었다고 위험으로 보이지 않게 종목 쪽만 상한과 견준다
+  const split = (r.stock_share ?? 1) < 1;
+  const etf = r.etf_pct ?? 0;
+  const stocks = Math.max(0, a.exposure - etf);
+  const room = (r.stock_share ?? 1) * (r.exposure_cap ?? 1);
   return (
     <section aria-labelledby="verdict-title">
       <div className="flex flex-wrap items-end justify-between gap-x-10 gap-y-4 pt-2 pb-5">
@@ -84,7 +92,7 @@ function Verdict({ d, status }: { d: Dashboard; status: Status | undefined }) {
           {d.regime && (
             <p className="num mt-1 flex items-center gap-1.5 text-body-sm text-ink-secondary min-[1400px]:hidden">
               <Stone kind={d.regime.allow_new_buys ? "black" : "white"} size="xs" />
-              형세 <span className="font-semibold text-ink">{d.regime.label} {num(d.regime.score)}</span> · {d.regime.allow_new_buys ? "신규 매수 열림" : "신규 매수 막힘 · 반등 후보만"}
+              형세 <span className="font-semibold text-ink">{d.regime.label} {num(d.regime.score)}</span> · {d.regime.allow_new_buys ? "신규 매수 열림" : REGIME_CLOSED}
             </p>
           )}
         </div>
@@ -96,19 +104,19 @@ function Verdict({ d, status }: { d: Dashboard; status: Status | undefined }) {
           label="오늘 손실 한도"
           used={r.daily_used}
           value={`${pct(r.daily_used, 0, false)} 사용`}
-          hint={`${r.daily_used > 0 ? `오늘 ${wonShort(Math.round(r.daily_used * r.daily_limit_amount))} 잃음 · ` : ""}한도 ${wonShort(r.daily_limit_amount)} (하루 ${pct(r.daily_limit_pct, 1, false)}) · 다 쓰면 오늘 새 매수 중단`}
+          hint={`${r.daily_used > 0 ? `오늘 ${wonShort(Math.round(r.daily_used * r.daily_limit_amount))} 잃음 · ` : ""}한도 ${wonShort(r.daily_limit_amount)} (하루 ${pct(r.daily_limit_pct, 1, false)}) · 다 쓰면 새 매수 중단`}
         />
         <Gauge
           label="손절 시 잃는 금액"
           used={r.heat_limit_pct ? r.heat_pct / r.heat_limit_pct : 0}
-          value={`계좌의 ${pct(r.heat_pct, 1, false)}`}
-          hint={`상한 ${pct(r.heat_limit_pct, 0, false)} · 모든 손절이 한꺼번에 걸릴 때`}
+          value={pct(r.heat_pct, 1, false)}
+          hint={`${split ? "종목 몫" : "계좌"}의 ${pct(r.heat_limit_pct, 0, false)}까지 · 모든 손절이 한꺼번에 걸릴 때`}
         />
         <Gauge
           label="투자 비중"
-          used={r.exposure_cap ? a.exposure / r.exposure_cap : a.exposure}
+          used={room ? stocks / room : stocks}
           value={pct(a.exposure, 0, false)}
-          hint={r.exposure_cap !== null ? `시장 국면 상한 ${pct(r.exposure_cap, 0, false)} · 현금 ${wonShort(a.cash)}` : `현금 ${wonShort(a.cash)}`}
+          hint={`${split ? `ETF ${pct(etf, 0, false)} · 종목 ${pct(stocks, 0, false)} (국면 상한 ${pct(room, 0, false)}) · ` : r.exposure_cap !== null ? `시장 국면 상한 ${pct(r.exposure_cap, 0, false)} · ` : ""}현금 ${wonShort(a.cash)}`}
         />
         <Gauge label="고점 대비 낙폭" used={r.drawdown_halt_pct ? Math.abs(r.drawdown_pct) / r.drawdown_halt_pct : 0} value={pct(r.drawdown_pct, 1)} hint={`${pct(-r.drawdown_halt_pct, 0)}에 닿으면 엔진 정지`} />
       </dl>
@@ -204,9 +212,54 @@ function Approvals({ pendingCount, stable, plans, className }: { pendingCount: n
   );
 }
 
+// ── 새로 사지 않는 이유 ─────────────────────────────────────────────────
+
+/** 사용자가 풀어 주거나 더 볼 수 있는 이유가 가리키는 화면 */
+const REASON_LINK: Record<string, [string, string]> = {
+  broker: ["/settings", "설정에서 키 바꾸기"],
+  behind: ["/auto", "자동매매에서 처리하기"],
+  approval: ["/auto", "자동화 단계 보기"],
+  ai: ["/auto", "판단 주체 보기"],
+  candidates: ["/committee", "위원회에서 까닭 보기"],
+};
+
+function BuyingPanel({ buying, className }: { buying: Buying; className?: string }) {
+  return (
+    <Panel className={className} title="새로 사지 않는 이유" bodyClassName="">
+      <p className="num border-b border-divider px-4 py-3 text-body-sm text-ink-secondary">
+        {buying.last_buy ? <>마지막으로 산 날은 {dayLabel(buying.last_buy)}입니다.</> : "아직 산 적이 없습니다."} 최근 {buying.window}거래일 가운데 <span className="font-semibold text-ink">{buying.buy_days}일</span> 샀습니다.
+      </p>
+      <ul>
+        {buying.reasons.map((r) => {
+          const link = REASON_LINK[r.key];
+          return (
+            <li key={r.key} className="flex gap-3 border-b border-divider px-4 py-3">
+              <Stone kind="white" size="xs" className="mt-1.5" />
+              <div className="min-w-0">
+                <p className="num text-body-sm font-semibold text-ink">{r.text}</p>
+                <p className="num mt-0.5 text-body-sm text-ink-secondary">{r.detail}</p>
+                {link && (
+                  <Link to={link[0]} className="inline-flex min-h-11 items-center text-body-sm font-semibold text-accent">
+                    {link[1]}
+                  </Link>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {/* 근거: docs/research/13-long-history-and-etf-trend.md, 실제 엔진으로 돌린 2016~2026년 */}
+      <p className="num px-4 py-3 text-label text-ink-muted">이 규칙은 원래 자주 사지 않습니다. 2016~2026년 검증(ETF 몫 70%)에서 산 날은 거래일의 16~20%였습니다.</p>
+    </Panel>
+  );
+}
+
 // ── 감시 중인 조건 ──────────────────────────────────────────────────────
 
 function Watch({ positions, used, max, className }: { positions: PositionRow[]; used: number; max: number; className?: string }) {
+  // 최대 보유 종목 수는 종목 기법만 센다. ETF와 하락 적립은 몫이 따로다
+  const etf = positions.filter((p) => p.technique === ETF_KEY).length;
+  const crash = positions.length - used - etf;
   return (
     <Panel
       className={className}
@@ -214,7 +267,9 @@ function Watch({ positions, used, max, className }: { positions: PositionRow[]; 
         <>
           감시 중인 조건{" "}
           <span className="num text-body-sm font-normal text-ink-muted">
-            보유 {used}/{max}종목{positions.length > used ? ` · 하락 적립 ${positions.length - used}종목` : ""}
+            종목 {used}/{max}
+            {etf > 0 && ` · ETF ${etf}`}
+            {crash > 0 && ` · 하락 적립 ${crash}`}
           </span>
         </>
       }
@@ -234,6 +289,7 @@ function Watch({ positions, used, max, className }: { positions: PositionRow[]; 
 }
 
 function WatchItem({ p }: { p: PositionRow }) {
+  const etf = p.technique === ETF_KEY;
   // 손절가(왼쪽 끝)와 목표가(오른쪽 끝) 사이에서 현재가가 어디쯤인지 보여준다.
   const high = p.target ?? Math.max(p.price, p.avg_price) * 1.06;
   const span = high - p.stop || 1;
@@ -251,19 +307,26 @@ function WatchItem({ p }: { p: PositionRow }) {
       <p className="num text-label text-ink-muted">
         {num(p.qty)}주 · 평균 {num(p.avg_price)}원 · 현재 {num(p.price)}원 · {heldText(p.days_held)}
       </p>
-      <div aria-hidden className="relative mt-3 h-1 rounded-full bg-divider">
-        <span className="absolute top-1/2 h-3 w-px -translate-y-1/2 bg-ink-muted" style={{ left: at(p.avg_price) }} />
-        <span className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-surface bg-ink" style={{ left: at(p.price) }} />
-      </div>
-      <p className="num mt-2 flex justify-between gap-3 text-label text-ink-secondary">
-        <span>
-          손절 {num(p.stop)}원{p.stop_distance !== null && <> ({pct(-p.stop_distance, 1)})</>}
-        </span>
-        <span className="text-right">
-          {exitPlanText(p)}
-          {p.target && p.target_distance !== null && <> ({pct(p.target_distance, 1)})</>}
-        </span>
-      </p>
+      {etf ? (
+        // ETF는 값이 아니라 달마다 매기는 순위로 판다. 비상 손절가(−50%)를 가까운 손절처럼 그리지 않는다
+        <p className="num mt-2 text-label text-ink-secondary">달마다 마지막 거래일에 다시 고릅니다. 200일 평균 아래로 내려가거나 순위에서 밀리면 팝니다. 비상 손절 {num(p.stop)}원.</p>
+      ) : (
+        <>
+          <div aria-hidden className="relative mt-3 h-1 rounded-full bg-divider">
+            <span className="absolute top-1/2 h-3 w-px -translate-y-1/2 bg-ink-muted" style={{ left: at(p.avg_price) }} />
+            <span className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-surface bg-ink" style={{ left: at(p.price) }} />
+          </div>
+          <p className="num mt-2 flex justify-between gap-3 text-label text-ink-secondary">
+            <span>
+              손절 {num(p.stop)}원{p.stop_distance !== null && <> ({pct(-p.stop_distance, 1)})</>}
+            </span>
+            <span className="text-right">
+              {exitPlanText(p)}
+              {p.target && p.target_distance !== null && <> ({pct(p.target_distance, 1)})</>}
+            </span>
+          </p>
+        </>
+      )}
       {p.exit_rule && <p className="mt-1 text-label text-ink-muted">{EXIT_RULE[p.exit_rule] ?? p.exit_rule}</p>}
     </li>
   );
@@ -271,14 +334,14 @@ function WatchItem({ p }: { p: PositionRow }) {
 
 // ── 자산 추이와 시장 국면 ───────────────────────────────────────────────
 
-function EquityPanel({ d }: { d: Dashboard }) {
+function EquityPanel({ d, sim }: { d: Dashboard; sim: boolean }) {
   const curve = d.curve;
   const hasBenchmark = curve.some((c) => c.benchmark !== null);
   return (
     <Panel title="자산 추이">
       {curve.length < 2 ? (
-        <Empty title="아직 그릴 기록이 없습니다" action={<Link to="/auto">자동매매에서 거래일 진행하기</Link>}>
-          거래일을 이틀 넘게 진행하면 내 계좌와 코스피를 같은 금액으로 놓고 비교합니다.
+        <Empty title="아직 그릴 기록이 없습니다" action={sim && <Link to="/auto">자동매매에서 거래일 진행하기</Link>}>
+          거래일이 이틀 지나면 내 계좌와 코스피를 같은 금액으로 놓고 비교합니다.{sim ? "" : " 기다리면 저절로 쌓입니다."}
         </Empty>
       ) : (
         <>
@@ -330,20 +393,20 @@ function EquityPanel({ d }: { d: Dashboard }) {
   );
 }
 
-/** 해설: 국면 점수와 항목에서 오늘의 매수 규칙을 문장으로 푼다. 막힌 날의 예외(과매도 반등은 좌석 평균 0 이상만)는 엔진 규칙 그대로다. */
-function commentary(regime: RegimeFull, history: NonNullable<Dashboard["regime_history"]>, floor: number): string[] {
+/** 해설: 국면 점수와 항목에서 오늘의 매수 규칙을 문장으로 푼다. 막힌 날의 예외(과매도 반등은 위원 의견 평균 0 이상만)는 엔진 규칙 그대로다. */
+function commentary(regime: RegimeFull, history: NonNullable<Dashboard["regime_history"]>, floor: number, split: boolean): string[] {
   const lines: string[] = [];
   // 지금 상태가 시작된 날: 기록을 거슬러 올라가며 허용 여부가 바뀐 지점을 찾는다
   let run = 0;
   for (let i = history.length - 1; i >= 0 && history[i].allow_new_buys === regime.allow_new_buys; i--) run++;
   const since = run > 0 && run < history.length ? history[history.length - run].day : null;
   if (regime.allow_new_buys) {
-    lines.push(`형세 점수 ${num(regime.score)}점으로 기준 ${num(floor)}점 이상이라 신규 매수를 허용합니다. 투자 비중은 계좌의 ${pct(regime.exposure_cap, 0, false)}까지 씁니다.`);
+    lines.push(`형세 점수 ${num(regime.score)}점으로 기준 ${num(floor)}점 이상이라 신규 매수를 허용합니다. 종목에는 ${split ? "종목 몫" : "계좌"}의 ${pct(regime.exposure_cap, 0, false)}까지 씁니다.`);
     lines.push("돌파형 매수는 10~15시 정각에 기준가 위인지 확인하고, 15분 뒤 가격에 삽니다.");
   } else {
     const weakest = [...regime.components].sort((x, y) => x.score - y.score)[0];
-    lines.push(`형세 점수 ${num(regime.score)}점으로 기준 ${num(floor)}점보다 낮아 신규 매수를 막았습니다.${weakest ? ` 가장 약한 항목은 ${weakest.name}(${weakest.detail})입니다.` : ""}`);
-    lines.push("막힌 날에도 과매도 반등 후보는 보지만, 좌석 평균이 0 이상인 종목만 삽니다. 보유 종목은 손절·익절 규칙대로 지킵니다.");
+    lines.push(`형세 점수 ${num(regime.score)}점으로 기준 ${num(floor)}점보다 낮아 종목을 새로 사지 않습니다.${weakest ? ` 가장 약한 항목은 ${weakest.name}(${weakest.detail})입니다.` : ""}`);
+    lines.push("이런 날에도 과매도 반등은 위원 의견 평균이 0 이상이면 삽니다. 하락 적립을 켰다면 정해 둔 예산 안에서 삽니다. ETF는 달마다 따로 고릅니다.");
   }
   const state = regime.allow_new_buys ? "열려" : "막혀";
   if (since) lines.push(`${dayLabel(since)}부터 ${num(run)}거래일째 ${state} 있습니다.`);
@@ -369,8 +432,8 @@ function ScoreHistory({ history, floor }: { history: NonNullable<Dashboard["regi
           <line key={h.day} x1={x(i)} x2={x(i)} y1={0} y2={H} stroke="var(--grid-line)" strokeWidth={1} />
         ))}
         <line x1={0} x2={W} y1={y(floor)} y2={y(floor)} stroke="var(--border)" strokeWidth={1} strokeDasharray="4 3" />
-        {/* 기준선 글자는 왼쪽 시작에: 오른쪽 끝은 마지막 점수 점과 겹친다. 바탕색 테두리로 격자선 위에서도 읽힌다 */}
-        <text x={4} y={y(floor) - 4} textAnchor="start" fontSize={11} fill="var(--ink-muted)" stroke="var(--surface)" strokeWidth={3} paintOrder="stroke">
+        {/* 기준선 글자는 왼쪽 시작에: 오른쪽 끝은 마지막 점수 점과 겹친다. 점수 선이 없는 쪽(위나 아래)에 두고, 바탕색 테두리로 격자선 위에서도 읽힌다 */}
+        <text x={4} y={y(floor) + ((history[0].score ?? 0) >= floor ? 13 : -4)} textAnchor="start" fontSize={11} fill="var(--ink-muted)" stroke="var(--surface)" strokeWidth={3} paintOrder="stroke">
           기준 {num(floor)}
         </text>
         <polyline points={points} fill="none" stroke="var(--ink)" strokeWidth={1.75} strokeLinejoin="round" />
@@ -400,7 +463,7 @@ function ScoreHistory({ history, floor }: { history: NonNullable<Dashboard["regi
   );
 }
 
-function RegimePanel({ regime, history, floor, className }: { regime: RegimeFull; history: NonNullable<Dashboard["regime_history"]>; floor: number; className?: string }) {
+function RegimePanel({ regime, history, floor, split, className }: { regime: RegimeFull; history: NonNullable<Dashboard["regime_history"]>; floor: number; split: boolean; className?: string }) {
   // 중간 폭(768~1399px)에서는 판넬이 화면 폭을 다 쓰므로 왼쪽(점수·추이·해설)과 오른쪽(다섯 항목)으로 나눈다
   return (
     <Panel
@@ -422,7 +485,7 @@ function RegimePanel({ regime, history, floor, className }: { regime: RegimeFull
           <span className="text-h6 font-bold">{regime.label}</span>
           <span className="flex items-center gap-1.5 text-body-sm text-ink-secondary">
             <Stone kind={regime.allow_new_buys ? "black" : "white"} size="xs" />
-            {regime.allow_new_buys ? "신규 매수 열림" : "신규 매수 막힘 · 반등 후보만"}
+            {regime.allow_new_buys ? "신규 매수 열림" : REGIME_CLOSED}
           </span>
         </p>
         <ScoreHistory history={history} floor={floor} />
@@ -446,7 +509,7 @@ function RegimePanel({ regime, history, floor, className }: { regime: RegimeFull
           <h3 id="regime-note" className="text-label font-bold text-accent">
             해설
           </h3>
-          {commentary(regime, history, floor).map((line) => (
+          {commentary(regime, history, floor, split).map((line) => (
             <p key={line} className="num mt-1 text-body-sm text-ink">
               {line}
             </p>
