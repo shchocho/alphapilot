@@ -3,6 +3,11 @@
 {$AP_DOMAIN} {
 	encode zstd gzip
 
+	# 앱이 받는 요청은 가장 큰 것도 1MB를 넘지 않는다. 큰 요청은 앱에 닿기 전에 끊는다.
+	request_body {
+		max_size 1MB
+	}
+
 	# 실시간 알림(SSE)이 중간에 고이지 않게 바로 흘려보낸다.
 	reverse_proxy app:8000 {
 		flush_interval -1

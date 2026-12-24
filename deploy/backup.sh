@@ -1,7 +1,8 @@
 #!/usr/bin/env sh
 # 데이터베이스 백업. 서버가 돌고 있는 채로 안전하게 복사본을 뜬다(SQLite 온라인 백업).
 # 사용: 저장소 루트에서 `sh deploy/backup.sh` (cron으로 하루 한 번 권장)
-# 복사본에는 비밀번호 해시와 암호화된 인증 앱 비밀값, 매매 기록이 들어 있다. 서버 밖 안전한 곳으로 옮겨 보관한다.
+# 복사본에는 비밀번호 해시, 암호화된 인증 앱 비밀값과 증권사 키, 매매 기록이 들어 있다. 서버 밖 안전한 곳으로 옮겨 보관하고,
+# 암호를 푸는 AP_SECRET_KEY(.env)와는 다른 곳에 둔다.
 set -eu
 
 KEEP="${KEEP:-14}"                 # 남겨 둘 백업 개수
@@ -10,6 +11,7 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 TMP="/data/backup-${STAMP}.db"
 
 mkdir -p "$OUT_DIR"
+chmod 700 "$OUT_DIR"  # 같은 서버의 다른 사용자가 읽지 못하게
 
 docker compose exec -T app python - "$TMP" <<'PY'
 import sqlite3

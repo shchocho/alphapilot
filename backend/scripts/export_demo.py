@@ -56,7 +56,8 @@ def find(value, name: str, out: set) -> set:
 def main() -> None:
     start = date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else date.today() - timedelta(days=120)
     app = create_app(Settings(), run_scheduler=False)
-    app.dependency_overrides[require_session] = lambda: SessionInfo(token_hash="demo", csrf="demo", elevated=True, expires_at="2099-01-01T00:00:00")
+    app.dependency_overrides[require_session] = lambda: SessionInfo(token_hash="demo", csrf="demo", elevated=True, expires_at="2099-01-01T00:00:00",
+                                                                           user_id=1, username="demo", role="admin")
     saved: dict[str, object] = {}
 
     with TestClient(app) as client:
