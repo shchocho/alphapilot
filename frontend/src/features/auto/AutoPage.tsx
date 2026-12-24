@@ -93,7 +93,8 @@ const EMPTY_CARDS: IntentCard[] = [];
 function AutoView({ view, cards, failed }: { view: SettingsView; cards: IntentCard[]; failed: ReactNode }) {
   const { kept, outcomes, onDecided } = useStableCards(cards);
   const behind = (useStatus().data?.behind_days ?? 0) > 0;
-  const simulation = view.engine.env === "sim" && <SimulationPanel view={view} />;
+  // key: 밀린 날을 다 처리하면 자리가 바뀐다. 같은 판넬로 이어져야 방금 처리한 결과가 남는다
+  const simulation = view.engine.env === "sim" && <SimulationPanel key="simulation" view={view} />;
 
   return (
     <div>
@@ -349,7 +350,8 @@ function EtfPanel({ view }: { view: SettingsView }) {
               <li>70%: 연 9.5%, 최대 낙폭 −15%</li>
               <li>100%: 연 12.1%, 최대 낙폭 −21%</li>
             </ul>
-            <p>앞으로도 같다는 뜻은 아닙니다.</p>
+            <p>0%와 100%는 낙폭이 −20%를 넘은 때가 있습니다. 앱은 그때 엔진을 세우는데, 이 숫자는 세우지 않고 이어 간 계산입니다.</p>
+            <p className="mt-1">앞으로도 같다는 뜻은 아닙니다.</p>
           </div>
         </div>
         {etf ? (

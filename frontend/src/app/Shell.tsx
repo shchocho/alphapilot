@@ -565,6 +565,13 @@ function GlobalNotices({ status }: { status: Status }) {
         키움에서 키를 다시 발급받아 <Link to="/settings">설정</Link>에 넣으세요.
       </Notice>,
     );
+  } else if (status.env === "mock" && status.broker.live_keys && status.broker.quote_auth_error) {
+    notices.push(
+      <Notice key="quotes" tone="warning">
+        <strong className="font-semibold">키움이 시세를 받는 실전 앱키를 거부했습니다.</strong> 주문과 잔고는 모의투자 키로 계속하고, 보유 종목의 손절도 그대로 나갑니다. 새로 살 종목의 현재가를 받지 못해 돌파 매수는 나가지 않습니다.{" "}
+        <Link to="/settings">설정</Link>에서 실전 키를 고치거나 지우세요. 지우면 모의투자 키로 시세를 받습니다.
+      </Notice>,
+    );
   }
   if (status.resume_check_required) {
     notices.push(

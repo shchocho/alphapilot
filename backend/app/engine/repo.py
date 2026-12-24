@@ -199,39 +199,49 @@ def equity_history(s: Session, env: str) -> list[tuple[date, float]]:
 
 # ── 입금 ───────────────────────────────────────────────────────────────────
 
-def deposit_list(s: Session, env: str) -> list[tuple[str | None, int]]:
-    """(그 뒤에 들어온 자산 기록 날짜, 금액). 날짜가 None이면 첫 자산 기록보다 먼저 들어왔다."""
-    return [(d, int(a)) for d, a in s.execute(select(DepositRow.after_day, DepositRow.amount).where(DepositRow.env == env).order_by(DepositRow.id)).all()]
+DepositEntry = tuple[str | None, int, float | None]
 
 
-def deposit_adjusted(points: list[tuple[date, float]], deposits: list[tuple[str | None, int]]) -> list[tuple[date, float]]:
-    """각 날의 자산을 그 뒤에 넣고 뺀 돈에 맞춘다. 오늘 자산과 나눠 보면 입출금을 뺀 손익률이 된다.
+def deposit_list(s: Session, env: str) -> list[DepositEntry]:
+    """(그 뒤에 들어온 자산 기록 날짜, 금액, 넣고 빼기 바로 전 자산). 날짜가 None이면 첫 자산 기록보다 먼저 들어왔다."""
+    rows = s.execute(select(DepositRow.after_day, DepositRow.amount, DepositRow.equity).where(DepositRow.env == env).order_by(DepositRow.id)).all()
+    return [(d, int(a), e) for d, a, e in rows]
 
-    넣은 돈은 그만큼 더한다(이미 잃은 금액이 입금 뒤에 작아 보이지 않게). 뺀 돈은 남은 비율로 줄인다(같은 금액을 빼면 손실률이 커 보인다).
-    shortcut: 남은 비율은 빼기 전 마지막 장 마감 자산으로 잰다. 장중에 크게 움직인 날 빼면 그 등락만큼 어긋나니, 문제가 되면 뺄 때의 자산을 함께 적는다.
-    """
+
+def money_in_out(start_cash: int, deposits: list[DepositEntry]) -> tuple[int, int]:
+    """(넣은 돈 전부, 뺀 돈 전부). 같은 날 넣고 뺀 돈은 서로 지운다: 잘못 적은 입금을 반대로 적어 고친 경우다."""
+    net: dict[str | None, int] = {}
+    for after, amount, _ in deposits:
+        net[after] = net.get(after, 0) + amount
+    return start_cash + sum(v for v in net.values() if v > 0), -sum(v for v in net.values() if v < 0)
+
+
+def _scaled(value: float, base: float, amount: int) -> float:
+    """자산이 base일 때 amount를 넣거나 빼면, 견줄 금액도 같은 비율로 바뀐다. 손익률이 그대로 남고, 반대로 적어 고치면 제자리로 돌아온다."""
+    return value * max(0.0, base + amount) / base if base > 0 else value + amount
+
+
+def deposit_adjusted(points: list[tuple[date, float]], deposits: list[DepositEntry]) -> list[tuple[date, float]]:
+    """각 날의 자산을 그 뒤에 넣고 뺀 돈에 맞춘다. 오늘 자산과 나눠 보면 입출금을 뺀 손익률이 된다."""
     out = dict(points)
-    for after, amount in deposits:  # 기록한 차례대로
+    for after, amount, equity in deposits:  # 기록한 차례대로
         past = [d for d in out if after is not None and d.isoformat() <= after]
-        base = out[max(past)] if past else 0.0
+        base = equity if equity is not None else out[max(past)] if past else 0.0
         for d in past:
-            out[d] = out[d] + amount if amount > 0 or base <= 0 else out[d] * max(0.0, base + amount) / base
+            out[d] = _scaled(out[d], base, amount)
     return [(d, out[d]) for d, _ in points]
 
 
-def add_deposit(s: Session, env: str, amount: int, *, equity: float = 0.0, note: str = "", actor: str = "") -> DepositRow:
-    """장부 현금과 고점 자산에 입금액을 더하고 기록한다. 계좌(AccountRow)가 있어야 한다.
-
-    equity: 지금 자산. 돈을 뺄 때(음수)만 쓴다: 고점도 같은 비율로 줄여야 잃지 않은 돈이 낙폭으로 보이지 않는다.
-    """
+def add_deposit(s: Session, env: str, amount: int, *, equity: float | None = None, note: str = "", actor: str = "") -> DepositRow:
+    """장부 현금에 넣거나 뺀(음수) 돈을 더하고 기록한다. 계좌(AccountRow)가 있어야 한다. equity: 넣고 빼기 바로 전 자산(없으면 장부 현금)."""
     account = s.get(AccountRow, env)
     if account is None:
         raise ValueError(f"{env} 계좌가 없습니다")
+    equity = float(account.cash) if equity is None else equity
     last_day = s.execute(select(EquityRow.d).where(EquityRow.env == env).order_by(EquityRow.d.desc()).limit(1)).scalar_one_or_none()
     account.cash = int(account.cash) + amount
-    peak = float(account.peak_equity)
-    account.peak_equity = peak * max(0.0, equity + amount) / equity if amount < 0 < equity else peak + amount
-    row = DepositRow(env=env, amount=amount, after_day=last_day, note=note, actor=actor, created_at=_stamp())
+    account.peak_equity = _scaled(float(account.peak_equity), equity, amount)
+    row = DepositRow(env=env, amount=amount, after_day=last_day, equity=equity, note=note, actor=actor, created_at=_stamp())
     s.add(row)
     s.flush()
     return row

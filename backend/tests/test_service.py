@@ -446,8 +446,8 @@ async def test_drawdown_stop_rebases_its_peak_only_after_the_cooloff(svc, prepar
 def test_deposit_adjusted_raises_only_the_days_recorded_before_each_deposit():
     d1, d2, d3 = date(2026, 11, 2), date(2026, 11, 3), date(2026, 11, 4)
     points = [(d1, 100.0), (d2, 90.0), (d3, 140.0)]
-    # 11/3 기록 뒤 50 입금, 첫 기록 전 7 입금(이미 모든 기록에 들어 있다)
-    assert repo.deposit_adjusted(points, [("2026-11-03", 50), (None, 7)]) == [(d1, 150.0), (d2, 140.0), (d3, 140.0)]
+    # 11/3 기록 뒤 자산 80일 때 40 입금, 첫 기록 전 7 입금(이미 모든 기록에 들어 있다): 11/3까지를 1.5배로 맞춘다
+    assert repo.deposit_adjusted(points, [("2026-11-03", 40, 80.0), (None, 7, 0.0)]) == [(d1, 150.0), (d2, 135.0), (d3, 140.0)]
 
 
 def _losing_day(svc, decision_day: date) -> None:
@@ -464,12 +464,12 @@ async def test_a_deposit_adds_cash_but_cannot_hide_a_daily_loss(svc, prepared):
     row = await svc.record_deposit(1_500_000, "12월 적립", actor="admin")
     with svc.sf() as s:
         account = repo.get_account(s, "sim", 30_000_000)
-        assert (account.cash, account.initial_cash, account.peak_equity) == (30_600_000, 30_000_000, 31_500_000)
-        history = repo.equity_history(s, "sim")
-    assert row["after_day"] == history[-1][0].isoformat() and history[-1][1] == 31_500_000
+        assert (account.cash, account.initial_cash) == (30_600_000, 30_000_000)
+        history, peak = repo.equity_history(s, "sim"), account.peak_equity
+    assert row["after_day"] == history[-1][0].isoformat() and history[-1][1] == pytest.approx(peak)
     # 입금을 빼지 않으면 30,600,000 ÷ 30,000,000 = +2%로 보여 일 손실 차단이 풀린다
-    breaker = evaluate_breakers(history, decision_day, 30_600_000, 31_500_000, [], RiskLimits())
-    assert breaker.new_buys_blocked and breaker.daily_pct == pytest.approx(30_600_000 / 31_500_000 - 1)
+    breaker = evaluate_breakers(history, decision_day, 30_600_000, peak, [], RiskLimits())
+    assert breaker.new_buys_blocked and breaker.daily_pct == breaker.drawdown_pct == pytest.approx(-0.03)  # 입금하기 전과 같은 손실률
     listed = svc.deposits()
     assert (listed["total"], listed["invested"], listed["items"][0]["note"]) == (1_500_000, 31_500_000, "12월 적립")
     deposit_rows = [r for r in svc.ledger.rows(env="sim") if r.kind == "deposit"]
@@ -518,6 +518,42 @@ async def test_a_withdrawal_does_not_look_like_a_loss(svc, prepared):
     assert history[-2][1] / history[-1][1] == pytest.approx(27.3 / 27)  # 지난 손익률은 그대로다
     view = views.dashboard(svc)["account"]
     assert view["day_pnl"] == -300_000 and view["day_pct"] == pytest.approx(-0.3 / 27.3)  # 금액은 실제로 잃은 만큼
+
+
+async def test_undoing_a_wrong_entry_brings_the_loss_limits_back(svc, prepared):
+    """−10%에서 잘못 적은 입금을 반대로 적어 고치면 −5%로 읽혀, 막혔던 매수가 다시 열렸다."""
+    decision_day = prepared[2]
+    cal, t = svc.market.calendar, svc.market.cal_index(decision_day)
+    with svc.sf() as s, s.begin():
+        for k, equity in ((t - 2, 30_000_000), (t - 1, 27_000_000)):
+            repo.save_equity(s, "sim", cal[k], float(equity), equity, 0.0, None)
+        account = repo.get_account(s, "sim", 30_000_000)
+        account.cash, account.peak_equity = 27_000_000, 30_000_000
+    for amount in (30_000_000, -30_000_000, -20_000_000, 20_000_000):
+        await svc.record_deposit(amount)
+    with svc.sf() as s:
+        history, account = repo.equity_history(s, "sim"), repo.get_account(s, "sim", 30_000_000)
+        assert account.cash == 27_000_000 and account.peak_equity == pytest.approx(30_000_000)
+    assert [e for _, e in history[-2:]] == pytest.approx([30_000_000, 27_000_000])
+
+
+async def test_taking_money_out_does_not_change_the_total_return(svc):
+    """100만 원이 110만 원이 된 계좌에서 55만 원을 빼면 +10%가 +22%로, 110만 원을 다 빼면 −1200%로 보였다."""
+    svc.sim_reset(None, 1_000_000)
+    with svc.sf() as s, s.begin():
+        repo.save_equity(s, "sim", date(2026, 11, 10), 1_100_000.0, 1_100_000, 0.0, None)
+        account = repo.get_account(s, "sim", 1_000_000)
+        account.cash, account.peak_equity = 1_100_000, 1_100_000.0
+    assert views.dashboard(svc)["account"]["total_return"] == pytest.approx(0.10)
+    await svc.record_deposit(-550_000)
+    view = views.dashboard(svc)["account"]
+    assert view["total_return"] == pytest.approx(0.10) and (view["initial_cash"], view["withdrawn"]) == (1_000_000, 550_000)
+    await svc.record_deposit(-550_000)
+    assert views.dashboard(svc)["account"]["total_return"] == pytest.approx(0.10)
+    await svc.record_deposit(300_000)  # 잘못 적었다가 같은 날 반대로 적어 고치면 없던 일이 된다
+    await svc.record_deposit(-300_000)
+    listed = svc.deposits()
+    assert (listed["invested"], listed["withdrawn"], listed["total"]) == (1_000_000, 1_100_000, -1_100_000)
 
 
 async def test_sim_reset_forgets_deposits(svc):
@@ -731,8 +767,25 @@ async def test_approving_an_open_buy_asks_again_when_the_price_has_moved(svc, mo
     assert moved.value.code == "price_moved" and len(intents(svc, statuses=("approved",))) == 0
     assert svc.decide_intent(f"b-{a}-pending_approval", approve=True, accept_price=True)["status"] == "approved"
     assert svc.decide_intent(f"b-{b}-pending_approval", approve=True)["status"] == "approved"  # 돌파 주문은 주문할 때 가격을 확인한다
-    with pytest.raises(EngineError, match="주문 예정"):
+    with pytest.raises(EngineError, match="주문 예정") as ended:
         svc.decide_intent(f"b-{a}-pending_approval", approve=True)
+    assert ended.value.code == "ended"
+    with svc.sf() as s, s.begin():  # 지난 구간을 재생하는 계좌: 옛 계획을 오늘 가격과 견주지 않는다
+        old = _breakout(a, date(2025, 3, 5), status="pending_approval")
+        old.id, old.entry_type = "old", "open"
+        repo.upsert_intent(s, "sim", old)
+    assert svc.decide_intent("old", approve=True)["status"] == "approved"
+
+
+def test_a_plan_cannot_be_approved_after_the_close_has_been_seen(svc, monkeypatch):
+    """장이 끝난 뒤 종가를 보고 승인해도 그날 시가에 산 것으로 적혔다."""
+    code = next(iter(svc.market.stocks))
+    with svc.sf() as s, s.begin():
+        repo.upsert_intent(s, "sim", _breakout(code, date(2026, 11, 16), status="pending_approval"))
+    monkeypatch.setattr(clock, "now_kst", lambda: kst(2026, 11, 16, 15, 20))
+    with pytest.raises(EngineError, match="15:20"):
+        svc.decide_intent(f"b-{code}-pending_approval", approve=True)
+    assert svc.decide_intent(f"b-{code}-pending_approval", approve=False)["status"] == "rejected"
 
 
 async def test_the_dashboard_says_why_nothing_is_bought(svc):
@@ -1032,6 +1085,16 @@ def test_a_trimmed_position_stays_open_in_the_journal(svc):
     done = view["journal"][0]["sell"]
     assert (done["qty"], done["price"], done["pnl"], done["day"]) == (10, 9_900, -1_000, "2026-11-12")
     assert done["pnl_pct"] == pytest.approx(-0.01) and view["summary"]["win_rate"] == 0
+
+
+def test_realized_profit_counts_every_trade_even_when_the_list_is_cut(svc, monkeypatch):
+    monkeypatch.setattr(views, "TRADE_ROWS", 3)
+    with svc.sf() as s, s.begin():
+        for n in range(5):
+            for side, pnl in (("buy", None), ("sell", 1_000)):
+                repo.save_fill(s, "sim", Fill(date(2026, 11, 2 + n), "000001", "종목", side, 1, 10_000, 0, 0, "x", f"c{n}", None, "turtle", pnl, 0.1, 0))
+    view = views.portfolio(svc)
+    assert (view["summary"]["realized"], view["summary"]["closed_trades"], len(view["trades"]), len(view["journal"])) == (5_000, 5, 3, 3)
 
 
 async def test_missing_bars_hold_the_day_back_and_block_new_buys_when_they_never_come(svc, monkeypatch):

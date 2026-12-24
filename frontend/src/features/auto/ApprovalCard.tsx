@@ -8,7 +8,7 @@ import { Badge, Button, cx, DisclosureIcon, Stone, SUMMARY } from "@/components/
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { dayLabel, deadlineText, labelOf, num, pct, sentence, wonAbout } from "@/lib/format";
 import { CONVICTION, entryText } from "@/lib/labels";
-import { refreshAll, useStatus } from "@/lib/queries";
+import { notifyError, refreshAll, useStatus } from "@/lib/queries";
 import type { IntentCard, Votes } from "@/lib/types";
 
 export function votesText(votes: Votes | undefined): string {
@@ -82,6 +82,7 @@ export function ApprovalCard({ card, outcome, onDecided, showDecisionLink = true
     } catch (e) {
       const priceMoved = e instanceof ApiError && e.code === "price_moved";
       setMoved(priceMoved);
+      if (e instanceof ApiError && e.code === "ended") notifyError(e); // 이미 끝난 계획은 곧 목록에서 빠져 카드 안의 글도 함께 사라진다
       // 실패는 사라지는 알림 대신 카드 안에 남긴다(가격이 허용 폭을 넘었다 등, 다시 누르기 전에 읽어야 한다)
       if (!(e instanceof ApiError && e.code === "cancelled")) {
         // 무엇을 못 했는지 + 서버가 준 이유(마침표는 하나만)

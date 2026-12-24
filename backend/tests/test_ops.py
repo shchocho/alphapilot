@@ -10,6 +10,7 @@ from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, 
 
 from app.config import Settings
 from app.core.clock import kst
+from app.engine import repo
 from app.engine.settings import WHOLE, EngineSettings, KVStore, tolerant_load
 from app.risk.limits import RiskLimits
 from app.store import migrate as migrate_module
@@ -101,6 +102,18 @@ def test_v3_admin_and_sessions_become_the_first_admin_member(tmp_path):
         assert tuple(row) == ("hank", "admin", 1, "", None)
         assert conn.execute(text("SELECT user_id FROM sessions")).scalar_one() == 1
         assert "ux_users_username" in {ix["name"] for ix in inspect(conn).get_indexes("users")}
+
+
+def test_v4_deposits_keep_their_rows_and_gain_the_equity_column(tmp_path):
+    path = tmp_path / "ap.db"
+    with sqlite3.connect(path) as conn:  # v4 모양의 deposits 표
+        conn.execute("CREATE TABLE deposits (id INTEGER PRIMARY KEY, env VARCHAR(8), amount BIGINT, after_day VARCHAR(10), note VARCHAR(100),"
+                     " actor VARCHAR(32), created_at VARCHAR(32))")
+        conn.execute("INSERT INTO deposits VALUES (1, 'sim', 50000, '2026-12-07', '', '', 'x')")
+        conn.execute("PRAGMA user_version = 4")
+    with make_session_factory(make_engine(path))() as s:
+        assert repo.deposit_list(s, "sim") == [("2026-12-07", 50_000, None)]
+    assert version_of(path) == LATEST
 
 
 def _v1_metadata() -> MetaData:

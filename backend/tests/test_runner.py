@@ -446,6 +446,16 @@ async def test_first_tick_links_the_mock_account_capped_by_the_start_cash(svc, s
     assert "주문할 수 있는 돈 50,000,000원 가운데 1,000,000원으로 시작합니다" in linked and "앱 밖에서 산 1종목은 건드리지 않습니다" in linked
 
 
+async def test_money_taken_out_on_a_losing_day_does_not_blow_up_the_loss(svc):
+    """−1%인 날 낮에 70%를 빼면 하루 손실이 −3.3%로 읽혀 매수가 막혔다."""
+    with svc.sf() as s, s.begin():
+        repo.save_equity(s, "mock", date(2026, 11, 13), START_CASH, START_CASH, 0.0, None)
+        repo.get_account(s, "mock", START_CASH).cash = 990_000
+    await svc.record_deposit(-700_000)
+    with svc.sf() as s:
+        assert 290_000 / repo.equity_history(s, "mock")[-1][1] - 1 == pytest.approx(-0.01)
+
+
 async def test_a_deposit_must_already_be_at_the_broker(svc, server, monkeypatch):
     server.cash = START_CASH + 100_000  # 15만 원을 넣었다고 적지만 증권사에는 10만 원만 더 있다
     with pytest.raises(EngineError, match="주문가능금액"):
@@ -672,6 +682,79 @@ async def test_selling_everything_after_the_deadline_waits_for_the_next_open(svc
         assert [(r.trade_date, r.status) for r in repo.intents_for(s, "mock")] == [(day.isoformat(), "approved")]
 
 
+async def test_restarting_after_selling_everything_does_not_sell_the_same_stock_twice(with_market, server, monkeypatch):
+    svc, stocks = with_market
+    await svc.refresh_data()
+    code = next(i.code for i in stocks if (c := svc.market.stocks[i.code].close)[-1] > c[-2])
+    price = int(svc.market.stocks[code].close[-1])
+    hold(svc, code, qty=5, avg=float(price), stop=1, exit_rule="close_above_prev_close")  # 그날 저녁 청산 규칙에도 걸린다
+    server.holdings[code] = 5
+    with svc.sf() as s, s.begin():
+        repo.get_account(s, "mock", START_CASH).sim_day = svc.market.calendar[-2].isoformat()
+    monkeypatch.setattr(clock, "now_kst", lambda: kst(END.year, END.month, END.day, 15, 25))
+    svc.liquidate()  # 주문 마감 뒤라 다음 거래일에 판다
+    svc.start()
+    await svc.close_broker_day(END)
+    await svc.broker_tick(at(monkeypatch, svc, 9, 1, {code: (price, price)}))
+    assert [(o["stk_cd"], o["ord_qty"]) for o in server.sent()] == [(code, "5")]
+
+
+@pytest.mark.parametrize(("pressed", "sold"), [(("stop",), []), (("liquidate",), ["5"]), (("liquidate", "start"), ["5"])])
+async def test_buttons_pressed_while_the_committee_is_thinking_are_obeyed(with_market, server, monkeypatch, pressed, sold):
+    """AI의 답을 기다리는 몇 분 사이에 전량 매도를 누르면, 뒤늦게 저장된 청산 매도까지 두 번 나가 따로 산 주식도 팔렸다."""
+    svc, stocks = with_market
+    await svc.refresh_data()
+    code = next(i.code for i in stocks if (c := svc.market.stocks[i.code].close)[-1] > c[-2])
+    price = int(svc.market.stocks[code].close[-1])
+    hold(svc, code, qty=5, avg=float(price), stop=1, exit_rule="close_above_prev_close")
+    server.holdings[code] = 10  # 앱 밖에서 따로 산 5주가 더 있다
+    with svc.sf() as s, s.begin():
+        repo.get_account(s, "mock", START_CASH).sim_day = svc.market.calendar[-2].isoformat()
+    monkeypatch.setattr(clock, "now_kst", lambda: kst(END.year, END.month, END.day, 15, 50))
+
+    async def thinking(draft, st):
+        for button in pressed:
+            getattr(svc, button)()
+        return service_module.rules_decisions(draft)
+
+    svc.update_settings({"decider": "ai"})
+    monkeypatch.setattr(svc, "_ai_decisions", thinking)
+    await svc.close_broker_day(END)
+    for minute in (1, 2):
+        await svc.broker_tick(at(monkeypatch, svc, 9, minute, {code: (price, price)}))
+    assert [o["ord_qty"] for o in server.sent()] == sold
+
+
+async def test_selling_everything_in_the_last_minute_moves_to_the_next_open(svc, server, monkeypatch):
+    """15:19:40에 누르면 그날도 다음 날도 팔리지 않았다."""
+    hold(svc, "000001", qty=5)
+    server.holdings["000001"] = 5
+    at(monkeypatch, svc, 15, 19)
+    assert svc.liquidate()["trade_date"] == DAY.isoformat()
+    await svc.broker_tick(at(monkeypatch, svc, 15, 20))
+    assert not server.sent() and "11월 17일" in ledger(svc, "skip")[0]
+    tomorrow = kst(2026, 11, 17, 9, 1)
+    monkeypatch.setattr(clock, "now_kst", lambda: tomorrow)
+    await svc.broker_tick(tomorrow)
+    assert [(o["stk_cd"], o["ord_qty"]) for o in server.sent()] == [("000001", "5")]
+
+
+async def test_selling_everything_waits_out_a_day_the_server_was_off(with_market, server, monkeypatch):
+    svc, stocks = with_market
+    await svc.refresh_data()
+    code = stocks[0].code
+    hold(svc, code, qty=5, stop=1)
+    server.holdings[code] = 5
+    with svc.sf() as s, s.begin():
+        repo.get_account(s, "mock", START_CASH).sim_day = svc.market.calendar[-2].isoformat()
+    monkeypatch.setattr(clock, "now_kst", lambda: kst(END.year, END.month, END.day, 10, 0))
+    assert svc.liquidate()["trade_date"] == END.isoformat()  # 누르자마자 서버가 꺼졌다
+    at(monkeypatch, svc, 8, 0)
+    await svc.close_broker_day(END)
+    await svc.broker_tick(at(monkeypatch, svc, 9, 1))
+    assert [(o["stk_cd"], o["ord_qty"]) for o in server.sent()] == [(code, "5")]
+
+
 def test_two_environments_can_plan_the_same_stock_on_the_same_day(svc):
     kept = plan(svc, "069500")
     with svc.sf() as s, s.begin():
@@ -840,6 +923,12 @@ async def test_a_rejected_order_key_is_reported_for_its_own_environment():
     assert service.trading_health(kst(2026, 11, 16, 9, 0)) == "broker"
     service.kv.save_settings(EngineSettings(env="live", state="running", decider="rules"))
     assert service.broker_auth_error() == ""  # 실전 키는 거부당하지 않았다
+    # 시세를 받는 실전 키만 거부됐다: 모의투자의 주문·잔고는 그대로 되므로 매매가 멈췄다고 알리지 않는다
+    config.kiwoom_mock_app_key, provider._rejected = SecretStr("e"), (("live", "c", "d"), "시세 키 거부")
+    service.kv.save_settings(EngineSettings(env="mock", state="running", decider="rules"))
+    seen = service.status()["broker"]
+    assert (seen["auth_error"], seen["quote_auth_error"]) == ("", "시세 키 거부") and service.trading_health(kst(2026, 11, 16, 9, 0)) != "broker"
+    config.kiwoom_mock_app_key = SecretStr("a")
     service.kv.save_settings(EngineSettings(env="mock", state="running", decider="rules"))
     config.kiwoom_mock_app_key = SecretStr("e")
     assert service.broker_auth_error() == ""  # 새 키는 아직 물어보지 않았다

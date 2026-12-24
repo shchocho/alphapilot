@@ -30,14 +30,16 @@ export function DepositPanel({ env }: { env: EngineSettings["env"] }) {
           )}
           <div className="min-w-0">
             <p className="num text-body-sm text-ink-secondary">
-              <span className="whitespace-nowrap">시작 자금 {won(deposits.data.initial_cash)}</span> +{" "}
-              <span className="whitespace-nowrap">입출금 {won(deposits.data.total)}</span> ={" "}
               <span className="whitespace-nowrap">
                 넣은 돈 <span className="font-semibold text-ink">{won(deposits.data.invested)}</span>
+              </span>{" "}
+              <span className="whitespace-nowrap">(시작 자금 {won(deposits.data.initial_cash)} 포함)</span> ·{" "}
+              <span className="whitespace-nowrap">
+                뺀 돈 <span className="font-semibold text-ink">{won(deposits.data.withdrawn)}</span>
               </span>
             </p>
             <p className="mt-1 max-w-reading text-body-sm text-ink-muted">
-              누적 수익률은 넣은 돈 대비로 셉니다. 넣고 뺀 돈은 손익이 아니므로 손실 한도와 낙폭 계산에서 뺍니다.
+              누적 수익률은 지금 자산에 뺀 돈을 더해 넣은 돈과 견줍니다. 넣고 뺀 돈은 손익이 아니므로 손실 한도와 낙폭 계산에서 뺍니다. 같은 날 넣고 뺀 돈은 서로 지웁니다.
             </p>
             {deposits.data.items.length === 0 ? (
               <p className="mt-4 text-body-sm text-ink-muted">아직 적은 입출금이 없습니다.</p>

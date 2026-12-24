@@ -138,13 +138,14 @@ class AccountRow(Base):
 
 
 class DepositRow(Base):
-    """계좌에 더 넣은 돈. 장부 현금·고점에 더하고, 손실 한도는 입금을 뺀 손익으로 본다."""
+    """계좌에 넣거나 뺀(음수) 돈. 장부 현금에 더하고, 고점과 지난 자산은 같은 비율로 맞춰 손실률이 그대로 남게 한다."""
 
     __tablename__ = "deposits"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     env: Mapped[str] = mapped_column(String(8), index=True)
     amount: Mapped[int] = mapped_column(BigInteger)
     after_day: Mapped[str | None] = mapped_column(String(10), nullable=True)  # 이 날 자산 기록 뒤에 들어왔다. None이면 첫 기록 전
+    equity: Mapped[float | None] = mapped_column(Float, nullable=True)  # 넣고 빼기 바로 전 자산. v5 전에 적은 줄에는 없다
     note: Mapped[str] = mapped_column(String(100), default="")
     actor: Mapped[str] = mapped_column(String(32), default="")
     created_at: Mapped[str] = mapped_column(String(32))

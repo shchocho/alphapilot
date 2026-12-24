@@ -45,6 +45,7 @@ from app.engine.service import (
     BREAKOUT_FILL_DELAY,
     FILL_SUMMARY,
     EngineService,
+    carry_liquidation,
     explain,
     fill_event,
 )
@@ -379,6 +380,8 @@ class BrokerRunner:
                 if row.status == "pending_approval":
                     row.status = "expired"
                     events.append(_event(row, "expire", f"승인하지 않아 만료: {'매수' if row.side == 'buy' else '매도'} {row.qty}주"))
+                elif row.status == "approved" and it.order_state is None and it.source == "liquidate":
+                    events.append(_event(row, "skip", carry_liquidation(row, svc.next_day(day, st))))
                 elif row.status == "approved" and it.order_state is None:
                     why = _unsent_reason(it)
                     row.status = "skipped"
@@ -451,6 +454,7 @@ class BrokerRunner:
                                         for it in intents.values() if it.side == "buy" and it.order_state in ACTIVE_ORDER_STATES)
             selling = {it.code for it in intents.values()
                        if it.side == "sell" and (it.status in ("approved", "filled") or it.order_state in ACTIVE_ORDER_STATES)}
+            busy = {it.code for it in intents.values() if it.side == "sell" and it.order_state in ACTIVE_ORDER_STATES}
             etf_selling = any(it.side == "sell" and it.technique == ETF_KEY and it.status == "approved" for it in intents.values())
             frozen = {code for code in portfolio.positions if self._rebased(code, quotes, day)}
             too_much_loss = self._loss_today(portfolio, {c: q for c, q in quotes.items() if c not in frozen},
@@ -472,7 +476,8 @@ class BrokerRunner:
                     pos = portfolio.positions.get(it.code)
                     if pos is None:
                         drop(row, it, "이미 보유하고 있지 않습니다")
-                    else:
+                    elif it.code not in busy:  # 한 종목의 매도는 한 번에 하나만 낸다. 다음 것은 앞 주문이 끝난 뒤 남은 수량으로
+                        busy.add(it.code)
                         qty = sell_qty(it, pos)
                         orders.append((row.id, OrderRequest(it.code, "sell", qty), f"시장가 매도 {qty}주"))
                     continue

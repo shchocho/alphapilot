@@ -66,6 +66,7 @@ export interface DepositsView {
   initial_cash: number;
   total: number;
   invested: number;
+  withdrawn: number;
   items: DepositRecord[];
 }
 
@@ -120,7 +121,7 @@ export interface Status {
   open_plans: number;
   risk: { daily_pct: number; daily_limit_pct: number; daily_used: number; equity: number };
   ai: { configured: boolean; model: string; spent_today_usd: number; budget_usd: number };
-  broker: { kind: "paper" | "kiwoom"; mock_keys: boolean; live_keys: boolean; live_allowed: boolean; auth_error: string };
+  broker: { kind: "paper" | "kiwoom"; mock_keys: boolean; live_keys: boolean; live_allowed: boolean; auth_error: string; quote_auth_error?: string };
   busy: string;
   last_error: string;
   ledger_last_seq: number;
@@ -240,6 +241,7 @@ export interface Dashboard {
     exposure: number;
     initial_cash: number;
     deposits?: number; // 공개 데모의 저장된 응답에는 없을 수 있다
+    withdrawn?: number;
     total_return: number;
     day_pnl: number;
     day_pct: number;

@@ -61,17 +61,25 @@ def _v4_members(conn: Connection) -> None:
     conn.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ux_users_username ON users (username)")
 
 
+def _v5_deposit_equity(conn: Connection) -> None:
+    have = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(deposits)")}
+    if have and "equity" not in have:  # 표가 없으면 migrate() 끝의 create_all이 새 모양으로 만든다
+        conn.exec_driver_sql("ALTER TABLE deposits ADD COLUMN equity FLOAT")
+
+
 # v1: 2026-11-17 기준의 표 전체(버전 관리를 넣기 전에 만든 DB는 모두 이 모양이다).
 # v2: 2026-11-21 내 종목 운용(바구니) 표.
 # v3: 2026-11-22 로그인 아이디·복구 코드(브랜치에서는 v2였다. 두 작업을 합치며 번호를 뒤로 옮겼고, 적용 함수는
 #     이미 있는 열을 건너뛰므로 그 브랜치로 만든 DB도 그대로 올라온다).
 # v4: 2026-12-12 여러 명(권한·사용 여부·메모·초대 코드, 세션의 사용자).
+# v5: 2026-12-24 입출금을 적을 때의 자산. 빈칸을 허용하는 열 하나라, 옛 코드로 되돌릴 때는 user_version만 4로 적으면 된다.
 MIGRATIONS: tuple[Migration, ...] = (
     (2, "내 종목 운용(바구니) 표", _v2_sleeves),
     (3, "로그인 아이디·복구 코드·인증 앱 재연결", _v3_login_id),
     (4, "여러 명: 권한·초대·세션 사용자", _v4_members),
+    (5, "입출금을 적을 때의 자산", _v5_deposit_equity),
 )
-LATEST = 4
+LATEST = 5
 
 
 class SchemaError(RuntimeError):

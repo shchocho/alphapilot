@@ -28,6 +28,7 @@ from app.techniques import etf_trend, registry
 SPARK_BARS = 40
 PASSBOOK_ROWS = 40  # 관제 화면 통장정리에 보내는 최소 줄 수(새 줄이 적으면 확인한 줄로 채운다)
 CHART_BARS = 260
+TRADE_ROWS = 500  # 포트폴리오에 보내는 체결·매매일지의 최근 줄 수
 BUY_WINDOW = 20  # '최근에 산 날'과 '놓친 계획'을 세는 거래일 수
 
 
@@ -137,7 +138,8 @@ def _buying(svc: EngineService, st: EngineSettings, status: dict[str, Any], as_o
             IntentRow.env == st.env, IntentRow.side == "buy", IntentRow.status == "expired", IntentRow.trade_date >= since)).one()
     cycle = svc.kv.get(LAST_CYCLE_KEY.format(env=st.env)) or {}
     breaker, regime, behind = cycle.get("breaker") or {}, status["regime"], status["behind_days"]
-    closed = regime is not None and not regime["allow_new_buys"]
+    no_share = not risk["stock_share"]  # ETF 몫이 100%: 종목은 살피지도 않는다
+    closed = regime is not None and not regime["allow_new_buys"] and not no_share
     reasons: list[dict[str, Any]] = []
 
     def add(key: str, text: str, detail: str, *, act: bool = False) -> None:
@@ -172,7 +174,9 @@ def _buying(svc: EngineService, st: EngineSettings, status: dict[str, Any], as_o
         add("ai", f"AI가 답하지 못해 {cycle['on_hold']}종목의 판단을 보류했습니다", "까닭은 위원회 화면에 종목마다 적혀 있습니다.")
     if gap := svc.etf_gap():
         add("etf", "ETF는 새로 사지 않습니다", f"{gap}. 다음 장 마감 뒤에 다시 받습니다.")
-    if risk["positions"] >= risk["max_positions"]:
+    if no_share:
+        add("share", "ETF 몫이 100%라 종목은 새로 사지 않습니다", "종목도 사게 하려면 자동매매에서 ETF 몫을 줄이세요.")
+    elif risk["positions"] >= risk["max_positions"]:
         add("full", f"종목을 담을 {risk['max_positions']}자리가 다 찼습니다", "한 종목을 팔아야 다음 종목을 삽니다.")
     elif risk["heat_pct"] >= risk["heat_limit_pct"]:
         add("full", "손절 시 잃는 금액이 상한을 다 썼습니다", f"보유한 {risk['positions']}종목 가운데 하나를 팔거나 손절가가 올라가야 다음 종목을 삽니다.")
@@ -199,13 +203,14 @@ def dashboard(svc: EngineService) -> dict[str, Any]:
         realized = s.execute(select(func.coalesce(func.sum(TradeRow.pnl), 0)).where(TradeRow.env == st.env, TradeRow.side == "sell")).scalar_one()
         deposits = repo.deposit_list(s, st.env)
         start_cash = int(repo.get_account(s, st.env, st.sim_initial_cash).initial_cash)
-    deposited = sum(a for _, a in deposits)
-    initial = start_cash + deposited  # 넣은 돈 전체: 수익률은 이것 대비
-    # 어제 자산·고점은 그 뒤에 들어온 입금을 더해 비교한다(입금이 손익으로 보이지 않게)
+    deposited = sum(a for _, a, _ in deposits)
+    initial = start_cash + deposited  # 자산 기록이 아직 없을 때 견줄 금액
+    put_in, taken = repo.money_in_out(start_cash, deposits)  # 수익률은 (지금 자산 + 뺀 돈) ÷ 넣은 돈. 뺀 돈을 넣은 돈에서 빼면 거래가 없어도 바뀐다
+    # 어제 자산·고점은 그 뒤에 넣고 뺀 돈에 맞춰 비교한다(입출금이 손익으로 보이지 않게)
     adjusted = [e for _, e in repo.deposit_adjusted([(date.fromisoformat(c.d), c.equity) for c in curve], deposits)]
     prev_equity = adjusted[-2] if len(adjusted) >= 2 else initial
-    # 금액은 그 뒤에 넣고 뺀 돈만 더하고 뺀다(비율로 줄인 값과 비교하면 번 돈까지 줄어 보인다)
-    before = curve[-2].equity + sum(a for after, a in deposits if after is not None and curve[-2].d <= after) if len(curve) >= 2 else initial
+    # 금액은 그 뒤에 넣고 뺀 돈만 더하고 뺀다(비율로 맞춘 값과 비교하면 번 돈까지 늘거나 줄어 보인다)
+    before = curve[-2].equity + sum(a for after, a, _ in deposits if after is not None and curve[-2].d <= after) if len(curve) >= 2 else initial
     peak = max(adjusted + [equity])
     shared = [p for p in positions if p["technique"] not in (*registry.OWN_BUDGET, etf_trend.ETF_KEY)]  # 자기 예산 기법은 한도를 따로 센다(관문과 같은 기준)
     heat = sum(p["open_risk"] for p in shared)
@@ -231,7 +236,7 @@ def dashboard(svc: EngineService) -> dict[str, Any]:
     risk = {
         "daily_used": status["risk"]["daily_used"], "daily_limit_pct": limits.daily_loss_limit_pct,
         "daily_limit_amount": round(prev_equity * limits.daily_loss_limit_pct),
-        "heat_pct": heat / mine if mine else 0.0, "heat_limit_pct": limits.max_heat_pct, "stock_share": mine / equity if equity else 1.0,
+        "heat_pct": heat / (mine or equity) if equity else 0.0, "heat_limit_pct": limits.max_heat_pct, "stock_share": mine / equity if equity else 1.0,
         "etf_pct": sum(p["value"] for p in positions if p["technique"] == etf_trend.ETF_KEY) / equity if equity else 0.0,
         "positions": len(shared), "max_positions": limits.max_positions,
         "drawdown_pct": equity / peak - 1 if peak else 0.0, "drawdown_halt_pct": limits.drawdown_halt_pct,
@@ -242,7 +247,7 @@ def dashboard(svc: EngineService) -> dict[str, Any]:
         "source_label": ENV_LABELS[st.env],
         "account": {
             "equity": round(equity), "cash": cash, "invested": round(equity - cash), "exposure": (equity - cash) / equity if equity else 0.0,
-            "initial_cash": round(initial), "deposits": deposited, "total_return": equity / initial - 1 if initial else 0.0,
+            "initial_cash": put_in, "deposits": deposited, "withdrawn": taken, "total_return": (equity + taken) / put_in - 1 if put_in else 0.0,
             "day_pnl": round(equity - before), "day_pct": equity / prev_equity - 1 if prev_equity else 0.0,
             "realized_pnl": int(realized), "unrealized_pnl": sum(p["pnl"] for p in positions),
         },
@@ -472,7 +477,7 @@ def portfolio(svc: EngineService) -> dict[str, Any]:
     positions, equity, cash = _positions(svc, st.env, st.sim_initial_cash, as_of)
     with svc.sf() as s:
         intents = [repo.intent_to_dict(r) for r in s.execute(select(IntentRow).where(IntentRow.env == st.env).order_by(IntentRow.created_at.desc(), IntentRow.id).limit(200)).scalars()]
-        trades = [repo.trade_to_dict(r) for r in s.execute(select(TradeRow).where(TradeRow.env == st.env).order_by(TradeRow.id.desc()).limit(500)).scalars()]
+        trades = [repo.trade_to_dict(r) for r in s.execute(select(TradeRow).where(TradeRow.env == st.env).order_by(TradeRow.id.desc())).scalars()]
     for item in intents:
         item["technique_name"] = _technique_name(item.get("technique", ""))
     for trade in trades:
@@ -502,7 +507,7 @@ def portfolio(svc: EngineService) -> dict[str, Any]:
         "as_of": as_of.isoformat(), "source_label": ENV_LABELS[st.env],
         "summary": {"equity": round(equity), "cash": cash, "invested": round(equity - cash), "unrealized": sum(p["pnl"] for p in positions),
                     "realized": sum(daily.values()), "closed_trades": len(closed), "win_rate": wins / len(closed) if closed else None},
-        "positions": positions, "intents": intents, "trades": trades, "journal": journal,
+        "positions": positions, "intents": intents, "trades": trades[:TRADE_ROWS], "journal": journal[:TRADE_ROWS],  # 합계는 전부로, 목록은 최근 것만
         "daily_pnl": [{"d": d, "pnl": v} for d, v in sorted(daily.items())],
     }
 

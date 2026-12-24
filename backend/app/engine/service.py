@@ -103,6 +103,12 @@ class EngineError(RuntimeError):
         self.code = code
 
 
+def carry_liquidation(row: IntentRow, later: date) -> str:
+    """내지 못한 전량 매도를 다음 장으로 넘긴다. 엔진이 멈춰 있어 다시 계획해 줄 곳이 없으니 팔 때까지 남겨야 한다. 반환: 장부에 적을 말."""
+    row.trade_date = later.isoformat()
+    return f"장중에 내지 못한 전량 매도를 {later.month}월 {later.day}일에 냅니다"
+
+
 def explain(exc: BaseException) -> str:
     """오류를 장부와 화면에 적을 말로 바꾼다. 원래 오류 이름은 서버 로그와 payload에만 둔다."""
     if isinstance(exc, KiwoomError):
@@ -716,6 +722,10 @@ class EngineService:
                 if it.trade_date > upto or it.trade_date == today or not (active or row.status in ("pending_approval", "approved")):
                     continue
                 side = f"{'매수' if row.side == 'buy' else '매도'} {row.qty}주"
+                if not active and row.status == "approved" and it.source == "liquidate":
+                    note = carry_liquidation(row, self.next_day(today - timedelta(days=1), self.settings()))  # 오늘 장이 있으면 오늘
+                    events.append((Event("skip", note, row.code, row.name, row.chain_id, qty=row.qty), it.trade_date.isoformat()))
+                    continue
                 if active:
                     row.status, kind = "filled" if it.filled_qty else "skipped", "error"
                     note = "그날 서버가 돌지 않아 체결을 확인하지 못했습니다. 증권사 잔고와 대조하세요"
@@ -731,9 +741,9 @@ class EngineService:
     # ── 승인 ───────────────────────────────────────────────────────────────
 
     def _price_moved(self, it: Intent) -> str:
-        """시가에 사는 계획을 장중에 승인할 때, 지금 가격이 계획한 가격과 한도 넘게 다르면 그 내용. 돌파·지정가 계획은 주문이 가격을 확인한다."""
+        """오늘 시가에 사는 계획을 장중에 승인할 때, 지금 가격이 계획한 가격과 한도 넘게 다르면 그 내용. 돌파·지정가 계획은 주문이 가격을 확인한다."""
         quote = self.live_quotes().get(it.code)
-        if it.side != "buy" or it.entry_type != "open" or quote is None or not it.est_price:
+        if it.side != "buy" or it.entry_type != "open" or quote is None or not it.est_price or it.trade_date != clock.now_kst().date():
             return ""
         gap = quote.price / it.est_price - 1
         if abs(gap) <= self.limits().price_recheck_pct:
@@ -742,13 +752,17 @@ class EngineService:
                 "그래도 사려면 한 번 더 승인하세요")
 
     def decide_intent(self, intent_id: str, approve: bool, note: str = "", *, accept_price: bool = False) -> dict[str, Any]:
-        st = self.settings()
+        from app.engine.runner import DEADLINE  # 실행기가 이 모듈을 가져다 쓰므로 여기서 불러온다
+
+        st, now = self.settings(), clock.now_kst()
         with self.sf() as s, s.begin():
             row = s.get(IntentRow, intent_id)
             if row is None or row.env != st.env:
                 raise EngineError("주문 계획을 찾을 수 없습니다")
             if row.status != "pending_approval":
-                raise EngineError(f"이미 끝난 계획입니다. 지금 상태는 '{INTENT_STATUS.get(row.status, row.status)}'입니다")
+                raise EngineError(f"이미 끝난 계획입니다. 지금 상태는 '{INTENT_STATUS.get(row.status, row.status)}'입니다", code="ended")
+            if approve and row.trade_date == now.date().isoformat() and now.time() >= DEADLINE:  # 종가를 보고 그날 시가에 산 것으로 적히지 않게
+                raise EngineError(f"승인 기한({DEADLINE:%H:%M})이 지났습니다. 이 계획은 장 마감 처리 때 사라집니다")
             if approve and not accept_price and (moved := self._price_moved(repo.row_to_intent(row))):
                 raise EngineError(moved, code="price_moved")
             row.status = "approved" if approve else "rejected"
@@ -824,8 +838,8 @@ class EngineService:
             rows = s.execute(select(DepositRow).where(DepositRow.env == st.env).order_by(DepositRow.id.desc())).scalars().all()
             items = [repo.deposit_to_dict(r) for r in rows]
             initial = int(account.initial_cash)
-        total = sum(d["amount"] for d in items)
-        return {"env": st.env, "initial_cash": initial, "total": total, "invested": initial + total, "items": items}
+            invested, withdrawn = repo.money_in_out(initial, repo.deposit_list(s, st.env))
+        return {"env": st.env, "initial_cash": initial, "total": sum(d["amount"] for d in items), "invested": invested, "withdrawn": withdrawn, "items": items}
 
     async def record_deposit(self, amount: int, note: str = "", actor: str = "") -> dict[str, Any]:
         """계좌에 더 넣은 돈을 장부 현금에 더한다. 음수면 뺀 돈이다. 키움 환경은 더한 장부 현금이 증권사 주문가능금액을 넘지 않을 때만 받는다."""
@@ -1050,7 +1064,7 @@ class EngineService:
         kospi = market.indexes["KOSPI"]
         base_t = market.cal_index(base_day) or t
         benchmark = base_cash * float(kospi.close[t]) / float(kospi.close[base_t])
-        for after, amount in repo.deposit_list(s, env):  # 입금은 들어온 날 코스피를 산 것으로 친다
+        for after, amount, _ in repo.deposit_list(s, env):  # 입금은 들어온 날 코스피를 산 것으로 친다
             dep_t = market.cal_index(date.fromisoformat(after)) if after else None
             benchmark += amount * float(kospi.close[t]) / float(kospi.close[base_t if dep_t is None else dep_t])
         repo.save_equity(s, env, day, equity, portfolio.cash, portfolio.exposure(prices), benchmark)
@@ -1068,15 +1082,20 @@ class EngineService:
             exits = repo.recent_exits(s, env)
             open_rows = repo.intents_for(s, env, trade_date=next_day, statuses=("pending_approval", "approved"))
             pending_codes = frozenset(r.code for r in open_rows if r.side == "buy")
+            leaving = {r.code for r in open_rows if repo.row_to_intent(r).source == "liquidate"}
         draft = prepare_cycle(day, next_day, market, self.regimes[t], portfolio, cfg, equity_history=history, recent_exits=exits,
                               prefilter=self.prefilter(cfg), pending_codes=pending_codes, data_complete=not self.missing_bars(day), etf_gap=self.etf_gap(),
                               previous_day=market.calendar[t - 1] if t > 0 else None)
+        # 전량 매도를 누른 뒤 엔진을 다시 켰다: 이미 팔기로 한 주식은 매도 계획을 또 만들지 않는다
+        draft.holdings = [h for h in draft.holdings if h.info.code not in leaving]
+        draft.etf_orders = [it for it in draft.etf_orders if it.code not in leaving]
         if st.decider == "rules":
             entries, holds = rules_decisions(draft)
         elif st.decider == "hybrid":
             entries, holds = await self._branch_decisions(draft, st)
         else:
             entries, holds = await self._ai_decisions(draft, st)
+        st = self.settings()  # AI가 답하는 몇 분 사이에 사람이 정지·전량 매도를 누르거나 단계를 바꿨을 수 있다
         cycle = finalize_cycle(draft, entries, holds, portfolio, cfg, pending_codes=pending_codes)
         for it in cycle.intents:
             it.id = repo.scoped(env, it.id)
@@ -1121,6 +1140,8 @@ class EngineService:
 
     def _initial_status(self, intent: Intent, st: EngineSettings) -> tuple[str, str]:
         """자동화 단계에 따른 주문 계획의 첫 상태. 청산 규칙·전량 매도는 단계와 상관없이 실행한다."""
+        if st.state == "stopped":  # 정지 단추는 심의가 끝나기 전에 눌렀어도 계획을 모두 취소한다
+            return "cancelled", "심의하는 사이 엔진을 정지해 취소했습니다"
         if intent.source in ("rule_exit", "liquidate", "protective"):
             return "approved", ""
         if intent.side == "buy" and st.state != "running":
@@ -1237,10 +1258,12 @@ class EngineService:
         return "ok" if done >= due.isoformat() else "behind"
 
     def broker_auth_error(self) -> str:
-        """키움이 지금 쓰는 키를 거부했으면 그 까닭, 괜찮으면 빈 글. 키움 환경이면 주문 키를 먼저 본다(시세는 다른 환경의 키로 받을 수 있다)."""
+        """키움이 지금 쓰는 키를 거부했으면 그 까닭, 괜찮으면 빈 글. 키움 환경이면 주문 키만 본다(시세는 다른 환경의 키로 받을 수 있다)."""
         env = self.settings().env
+        if env == "sim":
+            return getattr(self.provider, "auth_error", "")
         rejected = getattr(self.provider, "rejected", None)
-        return (rejected(env) if env != "sim" and rejected is not None else "") or getattr(self.provider, "auth_error", "")
+        return rejected(env) if rejected is not None else ""
 
     def status(self) -> dict[str, Any]:
         st = self.settings()
@@ -1254,10 +1277,10 @@ class EngineService:
             deposits = repo.deposit_list(s, st.env)
             sim_day = account.sim_day
             initial_cash = int(account.initial_cash)
-        # 입금은 손익이 아니다: 두 날 모두 그 뒤에 들어온 입금을 더해서 비교한다
+        # 입출금은 손익이 아니다: 두 날 모두 그 뒤에 넣고 뺀 돈에 맞춰 비교한다
         last_two = repo.deposit_adjusted([(date.fromisoformat(d), float(e)) for d, e in last_two], deposits)
         daily_pct = (last_two[0][1] / last_two[1][1] - 1) if len(last_two) == 2 and last_two[1][1] > 0 else 0.0
-        equity = last_two[0][1] if last_two else float(initial_cash + sum(a for _, a in deposits))
+        equity = last_two[0][1] if last_two else float(initial_cash + sum(a for _, a, _ in deposits))
         regime = None
         data_day = None
         if self.market is not None:
@@ -1287,7 +1310,7 @@ class EngineService:
                    "spent_today_usd": round(budget.spent_today(), 4), "budget_usd": st.ai_daily_budget_usd},
             "broker": {"kind": "paper" if st.env == "sim" else "kiwoom", "mock_keys": self.config.has_kiwoom_keys("mock"),
                        "live_keys": self.config.has_kiwoom_keys("live"), "live_allowed": self.config.allow_live_trading,
-                       "auth_error": self.broker_auth_error()},
+                       "auth_error": self.broker_auth_error(), "quote_auth_error": getattr(self.provider, "auth_error", "")},
             "busy": self.busy, "last_error": self.last_error,
             "ledger_last_seq": self.ledger.last_seq(st.env), "ledger_seen_seq": int(self.kv.get(f"ledger_seen:{st.env}", 0) or 0),
         }

@@ -87,7 +87,7 @@ function Verdict({ d, status }: { d: Dashboard; status: Status | undefined }) {
               {wonSigned(a.day_pnl)} ({pct(a.day_pct)})
             </Delta>{" "}
             · 평가 금액 <span className="font-semibold text-ink">{won(a.equity)}</span> · 누적 <Delta value={a.total_return}>{pct(a.total_return)}</Delta>
-            {a.deposits ? <> (넣은 돈 {won(a.initial_cash)} 대비)</> : null}
+            {a.withdrawn ? <> (넣은 돈 {won(a.initial_cash)} 대비, 뺀 돈 {won(a.withdrawn)} 포함)</> : a.deposits ? <> (넣은 돈 {won(a.initial_cash)} 대비)</> : null}
           </p>
           {d.regime && (
             <p className="num mt-1 flex items-center gap-1.5 text-body-sm text-ink-secondary min-[1400px]:hidden">
@@ -104,13 +104,13 @@ function Verdict({ d, status }: { d: Dashboard; status: Status | undefined }) {
           label="오늘 손실 한도"
           used={r.daily_used}
           value={`${pct(r.daily_used, 0, false)} 사용`}
-          hint={`${r.daily_used > 0 ? `오늘 ${wonShort(Math.round(r.daily_used * r.daily_limit_amount))} 잃음 · ` : ""}한도 ${wonShort(r.daily_limit_amount)} (하루 ${pct(r.daily_limit_pct, 1, false)}) · 다 쓰면 새 매수 중단`}
+          hint={`${a.day_pnl < 0 ? `오늘 ${wonShort(-a.day_pnl)} 잃음 · ` : ""}한도 ${wonShort(r.daily_limit_amount)} (하루 ${pct(r.daily_limit_pct, 1, false)}) · 다 쓰면 새 매수 중단`}
         />
         <Gauge
           label="손절 시 잃는 금액"
           used={r.heat_limit_pct ? r.heat_pct / r.heat_limit_pct : 0}
           value={pct(r.heat_pct, 1, false)}
-          hint={`${split ? "종목 몫" : "계좌"}의 ${pct(r.heat_limit_pct, 0, false)}까지 · 모든 손절이 한꺼번에 걸릴 때`}
+          hint={`${split && r.stock_share ? "종목 몫" : "계좌"}의 ${pct(r.heat_limit_pct, 0, false)}까지 · 모든 손절이 한꺼번에 걸릴 때`}
         />
         <Gauge
           label="투자 비중"
@@ -406,7 +406,7 @@ function commentary(regime: RegimeFull, history: NonNullable<Dashboard["regime_h
   } else {
     const weakest = [...regime.components].sort((x, y) => x.score - y.score)[0];
     lines.push(`형세 점수 ${num(regime.score)}점으로 기준 ${num(floor)}점보다 낮아 종목을 새로 사지 않습니다.${weakest ? ` 가장 약한 항목은 ${weakest.name}(${weakest.detail})입니다.` : ""}`);
-    lines.push("이런 날에도 과매도 반등은 위원 의견 평균이 0 이상이면 삽니다. 하락 적립을 켰다면 정해 둔 예산 안에서 삽니다. ETF는 달마다 따로 고릅니다.");
+    lines.push("이런 날에도 과매도 반등은 위원 의견 평균이 0 이상이면 삽니다. 하락 적립을 켰다면 정해 둔 예산 안에서 삽니다." + (split ? " ETF는 달마다 따로 고릅니다." : ""));
   }
   const state = regime.allow_new_buys ? "열려" : "막혀";
   if (since) lines.push(`${dayLabel(since)}부터 ${num(run)}거래일째 ${state} 있습니다.`);

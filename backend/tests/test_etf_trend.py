@@ -197,3 +197,13 @@ async def test_etfs_stay_out_of_the_stock_screens_but_open_on_their_own_page(mon
     assert (board["risk"]["positions"], board["risk"]["heat_pct"]) == (0, 0.0)  # 멀리 둔 비상 손절을 종목 위험으로 세지 않는다
     assert board["risk"]["etf_pct"] == board["account"]["exposure"] > 0 and round(board["risk"]["stock_share"], 2) == 0.3  # 국면 상한은 종목 몫에만 견준다
     assert board["watch"][0]["code"] == "069500"
+    svc.update_settings({"etf_share": 1.0})  # 종목을 든 채 ETF 몫을 모두로 올렸다
+    with svc.sf() as s, s.begin():
+        book = repo.load_portfolio(s, "sim", 1_000_000)
+        book.positions[stocks[0].code] = Position(code=stocks[0].code, name=stocks[0].name, qty=1, avg_price=10_000, opened_on=end, technique="turtle",
+                                                  stop=1, entry_risk=9_999, days_held=0)
+        repo.save_portfolio(s, "sim", book, 1_000_000)
+    board = views.dashboard(svc)
+    assert board["risk"]["stock_share"] == 0 and board["risk"]["heat_pct"] > 0  # 몫이 0이어도 손절 위험은 남아 있다
+    why = {r["key"]: r["text"] for r in board["buying"]["reasons"]}
+    assert "100%" in why["share"] and not {"regime", "full", "blocked", "candidates"} & set(why)

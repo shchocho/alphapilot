@@ -40,7 +40,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
       </AuthFrame>
     );
   }
-  if (auth.isError) {
+  // 한 번 받은 뒤의 실패로는 화면을 거두지 않는다. 끊긴 연결은 위쪽 띠가 알린다
+  if (!auth.data) {
     return (
       <AuthFrame title="서버에 연결하지 못했습니다">
         <ErrorState message={errorMessage(auth.error)} onRetry={() => void auth.refetch()} />

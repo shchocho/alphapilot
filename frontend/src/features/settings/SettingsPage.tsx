@@ -85,11 +85,17 @@ function EnvPanel({ view }: { view: SettingsView }) {
     } catch (e) {
       if (e instanceof ApiError && e.code === "holdings_left") {
         setLiveOpen(false);
+        setPhrase("");
         setLeaving({ target, confirm, why: sentence(e.message) });
       } else notifyError(e);
     } finally {
       setBusy(false);
     }
+  };
+
+  const openLive = (next: boolean) => {
+    if (!next) setPhrase(""); // 다음에 열 때 확인 문구가 채워져 있으면 확인이 되지 않는다
+    setLiveOpen(next);
   };
 
   return (
@@ -145,10 +151,7 @@ function EnvPanel({ view }: { view: SettingsView }) {
       </div>
       <Modal
         open={liveOpen}
-        onOpenChange={(next) => {
-          if (!next) setPhrase("");
-          setLiveOpen(next);
-        }}
+        onOpenChange={openLive}
         title="실전으로 바꾸기"
         description="내 키움 계좌의 실제 돈으로 주문이 나갑니다. 바꾸면 엔진은 정지하고, 자동화는 '모두 승인'으로 돌아갑니다."
       >
@@ -161,7 +164,7 @@ function EnvPanel({ view }: { view: SettingsView }) {
         >
           <Field label={`확인하려면 '${LIVE_PHRASE}'라고 입력하세요`}>{(p) => <TextInput {...p} value={phrase} onChange={(e) => setPhrase(e.target.value)} autoComplete="off" data-autofocus />}</Field>
           <div className="flex justify-end gap-2">
-            <Button onClick={() => setLiveOpen(false)}>취소</Button>
+            <Button onClick={() => openLive(false)}>취소</Button>
             <Button type="submit" variant="danger" busy={busy} disabled={phrase.trim() !== LIVE_PHRASE}>
               실전으로 바꾸기
             </Button>
