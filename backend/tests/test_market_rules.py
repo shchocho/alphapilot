@@ -115,3 +115,10 @@ def test_session_phase_by_kst_time():
     assert clock.session_phase(clock.kst(2026, 11, 16, 15, 25)) == "closing_auction"
     assert clock.session_phase(clock.kst(2026, 11, 16, 15, 31)) == "after_close"
     assert clock.session_phase(clock.kst(2026, 11, 15, 10, 0)) == "closed"
+
+
+def test_first_trading_day_of_2027_opens_at_ten_and_closes_as_usual():
+    assert clock.session_phase(clock.kst(2027, 1, 4, 9, 59)) == "pre_open"
+    assert clock.session_phase(clock.kst(2027, 1, 4, 10, 0)) == "regular"
+    assert clock.session_phase(clock.kst(2027, 1, 4, 15, 20)) == "closing_auction"
+    assert clock.session_phase(clock.kst(2027, 1, 5, 9, 0)) == "regular"

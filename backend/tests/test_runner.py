@@ -5,7 +5,7 @@
 """
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, time
 from types import SimpleNamespace
 
 import httpx
@@ -812,6 +812,23 @@ async def test_etf_orders_wait_for_market_makers_and_buys_wait_for_the_sells(svc
     await svc.broker_tick(at(monkeypatch, svc, 9, 11))
     assert [(o["stk_cd"], o["ord_qty"]) for o in server.sent()[2:]] == [("379810", "2")]
     assert portfolio(svc).positions["360750"].qty == 7
+
+
+async def test_orders_wait_for_a_late_open(svc, server, monkeypatch):
+    monkeypatch.setitem(clock.LATE_OPEN, DAY, time(10, 0))
+    hold(svc, "000001", qty=5)
+    hold(svc, "069500", qty=10)
+    plan(svc, "000001", side="sell", qty=5, source="rule_exit")
+    etf = plan(svc, "069500", side="sell", qty=10, source="rule_exit")
+    with svc.sf() as s, s.begin():
+        repo.update_intent_body(s, s.get(IntentRow, etf), technique="etf_trend")
+    quotes = {"000001": (10_000, 10_000), "069500": (10_000, 10_000)}
+    await svc.broker_tick(at(monkeypatch, svc, 9, 30, quotes))
+    assert server.sent() == []
+    await svc.broker_tick(at(monkeypatch, svc, 10, 0, quotes))
+    assert [o["stk_cd"] for o in server.sent()] == ["000001"]  # ETF는 문을 열고 6분 뒤에 판다
+    await svc.broker_tick(at(monkeypatch, svc, 10, 6, quotes))
+    assert [o["stk_cd"] for o in server.sent()] == ["000001", "069500"]
 
 
 async def test_reconcile_takes_a_small_fee_gap_from_the_ledger_and_only_mentions_extra_shares(svc, server, monkeypatch):

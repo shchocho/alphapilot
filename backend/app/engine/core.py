@@ -220,9 +220,8 @@ def exit_signals(pos: Position, feat: Features, i: int) -> list[str]:
         low10 = float(feat.f["lo10"][i])
         if not np.isnan(low10) and c < low10:
             out.append(EXIT_RULE_LABELS["close_below_low10"])
-    elif pos.exit_rule == "close_above_prev_close":
-        if i > 0 and c > float(feat.close[i - 1]):
-            out.append(EXIT_RULE_LABELS["close_above_prev_close"])
+    elif pos.exit_rule == "close_above_prev_close" and i > 0 and c > float(feat.close[i - 1]):
+        out.append(EXIT_RULE_LABELS["close_above_prev_close"])
     return out
 
 

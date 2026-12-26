@@ -270,6 +270,7 @@ def create_app(
         checks = {"db": "ok" if db_ok else "error", "scheduler": scheduler_state, "trading": svc.trading_health(now) if db_ok else "unknown"}
         return {"ok": ok, "time": now.isoformat(timespec="seconds"), "checks": checks}
 
+    @public.head("/health/trading", include_in_schema=False)  # 무료 감시 서비스는 HEAD로 묻는다
     @public.get("/health/trading")
     def health_trading(response: Response) -> dict[str, Any]:
         """매매가 멈췄는지 밖에서 알 수 있게 한다. 이 결과로 서버를 다시 켜면 안 된다(다시 켜도 풀리지 않는다)."""

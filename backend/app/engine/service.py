@@ -86,8 +86,7 @@ DAY_DONE_BY = time(23, 15)  # 이때까지는 오늘 거래일 처리(장 마감
 RUNNER_ERROR = "키움에 주문을 보내거나 체결을 확인하지 못했습니다: "  # last_error 머리말. 다음 틱이 성공하면 지운다
 INTENT_STATUS = {"approved": "주문 예정", "rejected": "거절", "expired": "기한 만료", "cancelled": "취소", "filled": "체결", "skipped": "미체결", "notified": "알림만"}
 PROTECTIVE_REASONS = frozenset({"stop", "trail_stop", "target", "next_open_exit", "time_exit"})
-# 돌파형 매수의 정각 확인(watch_breakouts): 10~15시 정각에 기준가 위면 15분 뒤 현재가에 산다
-BREAKOUT_HOURS = range(10, 16)
+# 돌파형 매수의 정각 확인(watch_breakouts): 문을 연 다음 시간부터 15시까지(보통 10~15시) 정각에 기준가 위면 15분 뒤 현재가에 산다
 BREAKOUT_FILL_DELAY = timedelta(minutes=15)
 BREAKOUT_LAST_CHECK = time(15, 5)  # 이보다 늦으면 15분 뒤가 동시호가(15:20)를 넘으므로 그 정각 확인은 건너뛴다
 # 키움 주문 실행기를 켠 환경. 실전은 2026-12-13 사용자 요청으로 모의투자 검증 없이 열었다(확인 못 한 항목: docs/kiwoom-mock-runner.md 6번)
@@ -366,7 +365,7 @@ class EngineService:
         env = self.settings().env
         if (env != "sim" and env not in RUNNER_ENVS) or not quotes or at is None:
             return 0
-        on_the_hour = at.hour in BREAKOUT_HOURS and at.time() <= BREAKOUT_LAST_CHECK
+        on_the_hour = at.hour > clock.open_time(at.date()).hour and at.time() <= BREAKOUT_LAST_CHECK
         events: list[Event] = []
         with self.sf() as s, s.begin():
             for row in repo.intents_for(s, env, trade_date=at.date(), statuses=("approved",)):
