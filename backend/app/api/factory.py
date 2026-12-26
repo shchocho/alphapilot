@@ -15,7 +15,14 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi import Path as FastApiPath
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
@@ -72,6 +79,7 @@ from app.engine.scheduler import Scheduler
 from app.engine.service import EngineError, EngineService
 from app.engine.settings import FIELD_LABELS, EngineSettings, field_text
 from app.journal.ledger import row_to_dict
+from app.notify.kakao import CALLBACK_PATH, KakaoNotifier
 from app.risk.limits import RiskLimits
 from app.sleeves.config import CODE_PATTERN, SLEEVE_ID_PATTERN
 from app.sleeves.service import SleeveService
@@ -186,6 +194,7 @@ def create_app(
     apply_broker_keys()
     plan = MaintenancePlan(backup_dir=config.backup_dir, backup_keep=config.backup_keep, idle_timeout=IDLE_TIMEOUT)
     scheduler = Scheduler(svc, maintenance=(lambda now: run_daily(db_engine, factory, plan, now)) if db_engine is not None else None)
+    notifier = KakaoNotifier(config, svc, auth)
     engine_lock = EngineLock(config.lock_path)
     backtest_lock = asyncio.Lock()
 
@@ -197,7 +206,9 @@ def create_app(
             svc.startup()
             if run_scheduler:
                 scheduler.start()
+                notifier.start()
             yield
+            await notifier.stop()
             await scheduler.stop()
         finally:
             engine_lock.release()
@@ -206,6 +217,7 @@ def create_app(
                   openapi_url="/api/openapi.json" if not config.is_prod else None, lifespan=lifespan)
     app.state.service = svc
     app.state.auth = auth
+    app.state.notifier = notifier
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[*config.host_list, "testserver"] if not config.is_prod else config.host_list)
     app.add_middleware(RequestBodyLimitMiddleware, max_body_size=MAX_BODY_BYTES)  # 길이를 알리지 않고 나눠 보내는 요청. 길이를 알린 것은 harden이 먼저 막는다
 
@@ -316,6 +328,11 @@ def create_app(
         auth.logout(request.cookies.get(SESSION_COOKIE))
         response.delete_cookie(SESSION_COOKIE, path="/")
         return {"ok": True}
+
+    @public.get(CALLBACK_PATH.removeprefix("/api"), include_in_schema=False)
+    async def notify_callback(request: Request, state: str = "", code: str = "") -> RedirectResponse:
+        """카카오 동의 화면에서 돌아오는 곳. 다른 사이트에서 넘어와 로그인 쿠키(SameSite=Strict)가 없으므로 state로 확인한다."""
+        return RedirectResponse(f"/settings?notify={await notifier.finish(state, code, client_ip(request))}", status_code=303)
 
     # ── 인증 필요 ───────────────────────────────────────────────────────────
 
@@ -560,6 +577,24 @@ def create_app(
         apply_broker_keys()
         if fallback := config.kiwoom_keys(env)[0]:  # .env 키로 돌아갔다: 그 키가 다른 계좌 것일 수 있다
             svc.note_broker_key(env, fallback, previous)
+        return {"ok": True}
+
+    def own_origin(request: Request) -> str:
+        """브라우저가 지금 접속한 주소. Host는 AP_ALLOWED_HOSTS에 있는 것만 여기까지 온다."""
+        return f"{'https' if config.is_prod else 'http'}://{request.headers['host']}"
+
+    @api.get("/notify")
+    def notify_status(request: Request) -> dict[str, Any]:
+        return notifier.status(own_origin(request))
+
+    @api.post("/notify/link")
+    def notify_link(_: Elevated, request: Request) -> dict[str, str]:
+        return {"url": notifier.begin(own_origin(request), request.state.actor)}
+
+    @api.delete("/notify")
+    async def notify_unlink(request: Request) -> dict[str, bool]:
+        await notifier.unlink()
+        audit(request, "notify_unlinked")
         return {"ok": True}
 
     @api.post("/settings/broker/test")

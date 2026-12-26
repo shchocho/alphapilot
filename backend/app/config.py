@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     kiwoom_live_app_key: SecretStr = Field(SecretStr(""), validation_alias="KIWOOM_LIVE_APP_KEY")
     kiwoom_live_secret_key: SecretStr = Field(SecretStr(""), validation_alias="KIWOOM_LIVE_SECRET_KEY")
 
+    # 카카오톡 알림(docs/kakao-setup.md)
+    kakao_rest_api_key: SecretStr = Field(SecretStr(""), validation_alias="KAKAO_REST_API_KEY")
+    kakao_client_secret: SecretStr = Field(SecretStr(""), validation_alias="KAKAO_CLIENT_SECRET")
+
     # Claude API
     anthropic_api_key: SecretStr = Field(SecretStr(""), validation_alias="ANTHROPIC_API_KEY")
 

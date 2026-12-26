@@ -13,6 +13,7 @@ import type { BrokerLink, EngineSettings, RiskLimits, SettingsView } from "@/lib
 import { AccountPanel } from "@/features/settings/AccountPanel";
 import { BrokerKeyForm, BrokerKeyNote } from "@/features/settings/BrokerKeyForm";
 import { DepositPanel } from "@/features/settings/DepositPanel";
+import { NotifyPanel } from "@/features/settings/NotifyPanel";
 import { SecurityPanel } from "@/features/settings/SecurityPanel";
 
 export default function SettingsPage() {
@@ -36,7 +37,8 @@ export default function SettingsPage() {
           </div>
         </div>
         <LimitsPanel limits={view.limits} />
-        {/* 계정·보안·키 입력은 공개 데모 빌드에서 빈 부품으로 바뀐다(vite.config.ts, CLAUDE.md 배포 안전 기준) */}
+        {/* 알림·계정·보안·키 입력은 공개 데모 빌드에서 빈 부품으로 바뀐다(vite.config.ts, CLAUDE.md 배포 안전 기준) */}
+        <NotifyPanel />
         <AccountPanel />
         <SecurityPanel view={view} />
       </div>
