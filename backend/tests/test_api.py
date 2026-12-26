@@ -127,6 +127,14 @@ def test_health_is_public_but_everything_else_needs_login(ctx):
     assert client.post("/api/engine/stop").status_code == 401
 
 
+def test_outside_monitors_can_ask_with_head(ctx, monkeypatch):
+    """무료 감시 서비스는 HEAD로 묻는다(UptimeRobot). 405를 돌려주면 멀쩡한 서버를 고장으로 알린다."""
+    client, svc, _ = ctx
+    assert client.head("/api/health/trading").status_code == 200
+    monkeypatch.setattr(svc, "trading_health", lambda now: "broker")
+    assert client.head("/api/health/trading").status_code == 503
+
+
 def test_a_stalled_paper_account_is_visible_from_outside_but_does_not_restart_the_server(ctx, monkeypatch):
     """2026-12-15~24: 서버는 '정상'이라고 답했지만 거래일을 처리하지 못하고 있었다."""
     client, svc, _ = ctx

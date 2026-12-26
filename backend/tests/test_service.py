@@ -1,7 +1,7 @@
 """엔진 서비스 통합 테스트: 샘플 데이터 + 메모리 DB + (필요할 때) 가짜 AI."""
 
 import json
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -714,6 +714,24 @@ async def test_breakouts_are_confirmed_on_the_hour_and_priced_fifteen_minutes_la
     assert "장 마감 뒤 이 가격으로 체결" in body[f"{a}-approved"]["note"]
     assert (body[f"{b}-approved"]["confirmed_at"], body[f"{b}-approved"]["checked_hours"]) == (None, [10, 11])
     assert (body[f"{c}-pending_approval"]["confirmed_at"], body[f"{c}-pending_approval"]["checked_hours"]) == (None, [])
+
+
+async def test_breakouts_are_not_confirmed_at_the_very_open_of_a_late_day(svc, monkeypatch):
+    day = date(2026, 11, 16)
+    monkeypatch.setitem(clock.LATE_OPEN, day, time(10, 0))
+    code = list(svc.market.stocks)[0]
+    with svc.sf() as s, s.begin():
+        repo.upsert_intent(s, "sim", _breakout(code, day))
+
+    def at(hour: int, minute: int) -> int:
+        stamp = kst(2026, 11, 16, hour, minute)
+        monkeypatch.setattr(clock, "now_kst", lambda: stamp)
+        monkeypatch.setattr(svc, "quotes_at", stamp)
+        monkeypatch.setattr(svc, "quotes", {code: Quote(code, price=50_300, prev_close=49_000, open=49_500, high=50_300, low=49_000, volume=1)})
+        return svc.watch_breakouts()
+
+    assert at(10, 1) == 0  # 막 문을 열었다. 평소의 9시와 같다
+    assert at(11, 1) == 1
 
 
 async def test_after_close_breakouts_follow_the_hourly_watch_and_fall_back_to_daily_bars_without_it(svc, prepared):

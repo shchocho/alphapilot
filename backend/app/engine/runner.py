@@ -13,6 +13,7 @@
 | ETF 추세 분산 | 매도 시장가, 매수 지정가(예상가 +5%) | 매도 09:06, 매수 09:10 뒤 ETF 매도가 끝나면 |
 | 보호 청산(손절·추적 손절·목표가) | 시장가 | 현재가(5분마다 받는다)가 손절가 이하이거나 목표가 이상인 틱 |
 
+- 늦게 여는 날(clock.LATE_OPEN)은 위의 아침 시각이 모두 그만큼 늦어진다.
 - 매수는 시장가로 내지 않는다. 증권사는 시장가 매수에 상한가 기준 금액을 묶어 작은 계좌에서 거절되기 쉽고, 값의 상한도 없다.
 - 매수를 내기 전에 현재가로 오늘 손실을 다시 본다. 하루 손실 한도에 닿았으면 내지 않는다(장후 심의만으로는 급락한 날 오전을 못 막는다).
 - 거래소 기준가가 저장된 전날 종가와 크게 다르면 액면분할·권리락으로 보고 그 종목은 팔지 않는다. 보유 수량과 손절가는 장 마감 뒤
@@ -59,8 +60,8 @@ DEADLINE = time(15, 20)  # 승인 기한. 미체결을 취소하고 내지 못�
 BREAKOUT_BUFFER = 0.01  # 돌파 매수 지정가: 현재가보다 이만큼 높게(곧바로 체결되면서 값의 상한은 둔다)
 UNKNOWN_GRACE = timedelta(minutes=2)  # 접수 여부를 모르는 주문을 '접수 안 됨'으로 볼 때까지 기다리는 시간
 MAX_RESENDS = 1  # 조회로 접수되지 않았음을 확인한 주문을 다시 보내는 횟수(일시 오류 한 번에 하루를 놓치지 않게)
-ETF_SELL_AT = time(9, 6)  # 장을 열고 5분 동안은 ETF 유동성 공급자가 호가를 내지 않아도 된다. 그동안 시장가로 팔면 헐값에 팔릴 수 있다
-ETF_BUY_AT = time(9, 10)
+ETF_SELL_AFTER = timedelta(minutes=6)  # 장을 열고 5분 동안은 ETF 유동성 공급자가 호가를 내지 않아도 된다. 그동안 시장가로 팔면 헐값에 팔릴 수 있다
+ETF_BUY_AFTER = timedelta(minutes=10)
 QUOTE_MAX_AGE = timedelta(minutes=15)  # 보유 종목의 현재가가 이보다 오래되면 하나씩 다시 묻는다
 FEE_GAP_MAX = 0.005  # 대사: 그날 거래대금의 이만큼까지는 수수료·세금 차이로 보고 장부 현금을 맞춘다
 CASH_TOLERANCE = 1_000  # 대사: 장부 현금이 주문가능금액보다 이만큼 넘게 많으면 문제로 본다(수수료 끝수 차이)
@@ -440,6 +441,7 @@ class BrokerRunner:
     async def _send(self, st: EngineSettings, now: datetime, result: DayResult) -> None:
         """낼 때가 된 주문을 낸다: 시가 주문(매도·시가 매수·지정가 매수), 돌파 확인 15분 뒤 매수, 보호 청산."""
         svc, env, day = self.svc, st.env, now.date()
+        since_open = now - datetime.combine(day, clock.open_time(day), tzinfo=clock.KST)
         costs = st.cost_model()
         quotes, quotes_at = await self._quotes(st, now), svc.quotes_at
         loss_limit = svc.limits().daily_loss_limit_pct
@@ -470,7 +472,7 @@ class BrokerRunner:
                 it = intents[row.id]
                 if row.status != "approved" or it.order_state is not None or it.code in frozen:
                     continue
-                if it.technique == ETF_KEY and (now.time() < ETF_SELL_AT if it.side == "sell" else now.time() < ETF_BUY_AT or etf_selling):
+                if it.technique == ETF_KEY and (since_open < ETF_SELL_AFTER if it.side == "sell" else since_open < ETF_BUY_AFTER or etf_selling):
                     continue
                 if it.side == "sell":
                     pos = portfolio.positions.get(it.code)

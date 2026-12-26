@@ -20,7 +20,7 @@ _HOLIDAYS_2026 = (
     "2026-09-25", "2026-10-05", "2026-10-09", "2026-12-25", "2026-12-31",
 )
 # 2027년: 천문연구원 월력요항의 관공서 공휴일·대체공휴일(설날은 2/7 일요일이라 2/9가 대체공휴일)과 노동절, 연말 휴장. 2026-12-24 확인.
-# shortcut: 개장 시각이 바뀌는 날(1/4 10시 개장, 11/18 수능일 1시간 늦춤)은 평소 시각으로 돈다. 그날 첫 주문이 거부되면 시각표를 넣는다.
+# shortcut: 마감까지 늦추는 날(2027-11-18 수능일)은 평소 시각으로 돈다. 거래소가 시각을 발표하면 마감 쪽(15:20·15:30·15:45)도 날마다 다르게 고친다.
 _HOLIDAYS_2027 = (
     "2027-01-01", "2027-02-08", "2027-02-09", "2027-03-01", "2027-05-03", "2027-05-05", "2027-05-13",
     "2027-07-19", "2027-08-16", "2027-09-14", "2027-09-15", "2027-09-16", "2027-10-04", "2027-10-11",
@@ -35,6 +35,7 @@ SessionPhase = Literal["closed", "pre_open", "regular", "closing_auction", "afte
 
 _PRE_OPEN = time(8, 0)
 _OPEN = time(9, 0)
+LATE_OPEN: dict[date, time] = {date(2027, 1, 4): time(10, 0)}  # 늦게 여는 날. 마감은 그대로다(한국거래소, 2026-12-17 보도)
 _CLOSING_AUCTION = time(15, 20)
 MARKET_CLOSE = time(15, 30)
 _DAY_END = time(20, 0)
@@ -69,6 +70,10 @@ def previous_trading_day(day: date, extra_holidays: frozenset[date] = frozenset(
     return cursor
 
 
+def open_time(day: date) -> time:
+    return LATE_OPEN.get(day, _OPEN)
+
+
 def session_phase(moment: datetime, extra_holidays: frozenset[date] = frozenset()) -> SessionPhase:
     """KRX 정규장 기준 구간. 1차 범위는 KRX만 다루므로 NXT·애프터마켓은 구분하지 않는다."""
     local = moment.astimezone(KST)
@@ -77,7 +82,7 @@ def session_phase(moment: datetime, extra_holidays: frozenset[date] = frozenset(
     t = local.time()
     if t < _PRE_OPEN or t >= _DAY_END:
         return "closed"
-    if t < _OPEN:
+    if t < open_time(local.date()):
         return "pre_open"
     if t < _CLOSING_AUCTION:
         return "regular"
