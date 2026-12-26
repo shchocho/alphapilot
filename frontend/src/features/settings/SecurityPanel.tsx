@@ -34,6 +34,8 @@ export const AUDIT: Record<string, string> = {
   totp_reset: "인증 앱 다시 연결",
   broker_keys_saved: "증권사 키 저장",
   broker_keys_deleted: "증권사 키 지움",
+  notify_linked: "카카오톡 알림 연결",
+  notify_unlinked: "카카오톡 알림 끊음",
   setup_completed: "처음 등록 완료",
   stepup: "재인증",
   stepup_failed: "재인증 실패",

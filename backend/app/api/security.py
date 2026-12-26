@@ -38,11 +38,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
 from app.core.clock import now_kst
+from app.engine.settings import KVStore
 from app.store.db import AuditRow, BrokerKeyRow, LoginAttemptRow, SessionRow, UserRow
 
 log = logging.getLogger("alphapilot.auth")
 
 SESSION_COOKIE = "ap_session"
+NOTIFY_LINK_KEY = "notify_link"
 CSRF_HEADER = "x-csrf-token"
 IDLE_TIMEOUT = timedelta(hours=12)
 ABSOLUTE_TIMEOUT = timedelta(days=7)
@@ -475,6 +477,21 @@ class Auth:
             except AuthError:
                 log.warning("증권사 키(%s)를 복호화하지 못했습니다. AP_SECRET_KEY가 바뀌었으면 설정 화면에서 다시 넣으세요", row.env)
         return keys
+
+    # ── 카카오톡 알림 연결 ─────────────────────────────────────────────────────
+
+    def save_notify_link(self, link: dict[str, Any] | None) -> None:
+        """받는 사람의 카카오 토큰. 통째로 암호화해 둔다. None이면 지운다."""
+        KVStore(self._sf).set(NOTIFY_LINK_KEY, self._fernet.encrypt(json.dumps(link).encode()).decode() if link else None)
+
+    def notify_link(self) -> dict[str, Any] | None:
+        stored = KVStore(self._sf).get(NOTIFY_LINK_KEY)
+        if not stored:
+            return None
+        try:
+            return json.loads(self._decrypt(stored))
+        except AuthError:
+            return None  # AP_SECRET_KEY가 바뀌었다. 화면에 '연결 안 됨'으로 보이니 다시 연결하면 된다
 
     def sessions(self, session: SessionInfo) -> list[dict[str, Any]]:
         """이 사람의 세션만."""
